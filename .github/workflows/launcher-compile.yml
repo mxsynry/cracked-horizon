@@ -1,0 +1,114 @@
+name: launcher compile
+
+on:
+  push:
+    branches: [main, launcher, 'launcher-*']
+    paths:
+      - 'launcher/**'
+      - 'crates/**'
+      - 'packaging/icons/**'
+      - '.github/workflows/launcher-compile.yml'
+  pull_request:
+    paths:
+      - 'launcher/**'
+      - 'crates/**'
+      - 'packaging/icons/**'
+      - '.github/workflows/launcher-compile.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-22.04
+            binary: horizon-launcher
+          - name: macos-arm64
+            os: macos-15
+            binary: horizon-launcher
+          - name: macos-x64
+            os: macos-15
+            target: x86_64-apple-darwin
+            binary: horizon-launcher
+          - name: windows-x64
+            os: windows-latest
+            binary: horizon-launcher.exe
+            rustflags: -C target-feature=+crt-static
+          - name: windows-arm64
+            os: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            binary: horizon-launcher.exe
+            rustflags: -C target-feature=+crt-static
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      TARGET: ${{ matrix.target }}
+      HORIZON_MSA_CLIENT_ID: ${{ vars.HORIZON_MSA_CLIENT_ID }}
+      HORIZON_CURSEFORGE_API_KEY: ${{ github.event_name != 'pull_request' && secrets.HORIZON_CURSEFORGE_API_KEY || '' }}
+    defaults:
+      run:
+        working-directory: launcher
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: launcher
+          shared-key: launcher-compile-${{ matrix.name }}
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev libasound2-dev
+      - name: Use runtime Metal shaders if needed
+        if: runner.os == 'macOS'
+        run: |
+          if ! xcrun metal --version > /dev/null 2>&1; then
+            echo 'LAUNCHER_FEATURES=gpui_platform/runtime_shaders' >> "$GITHUB_ENV"
+          fi
+      - name: Compile and test
+        run: |
+          set -euo pipefail
+          args=(--release --locked)
+          [[ -z "$TARGET" ]] || args+=(--target "$TARGET")
+          [[ -z "${LAUNCHER_FEATURES:-}" ]] || args+=(--features "$LAUNCHER_FEATURES")
+          scratch=$(python3 - <<'PY'
+          import os
+          import tempfile
+          base = os.path.realpath(tempfile.gettempdir())
+          if os.name == "nt" and (not base.isascii() or " " in base):
+              public = os.environ.get("ProgramData", "")
+              base = public if os.path.isabs(public) and public.isascii() and " " not in public else r"C:\ProgramData"
+          print(tempfile.mkdtemp(prefix="horizon-launcher-tests-", dir=base).replace("\\", "/"))
+          PY
+          )
+          trap 'rm -rf "$scratch"' EXIT
+          export HORIZON_LAUNCHER_HOME="$scratch/launcher"
+          export HORIZON_HOME="$scratch/game"
+          export HORIZON_LAUNCHER_LOCATION_FILE="$scratch/location.json"
+          export XDG_DATA_HOME="$scratch/data"
+          export XDG_CONFIG_HOME="$scratch/config"
+          export HORIZON_LAUNCHER_TRASH="$scratch/trash"
+          export HORIZON_LAUNCHER_CLIPBOARD="$scratch/clipboard"
+          export HORIZON_LAUNCHER_DESKTOP="$scratch/desktop"
+          export HORIZON_LAUNCHER_NO_SELF_UPDATE=1 HORIZON_NO_AUDIO=1
+          cargo test "${args[@]}"
+          cargo build "${args[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: horizon-launcher-${{ matrix.name }}
+          path: launcher/target/${{ matrix.target && format('{0}/', matrix.target) || '' }}release/${{ matrix.binary }}
+          if-no-files-found: error
