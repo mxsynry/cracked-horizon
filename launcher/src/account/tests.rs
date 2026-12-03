@@ -740,14 +740,15 @@ fn offline_profiles_do_not_request_a_session() {
     assert!(pass.session.is_none() && pass.owner.is_none() && pass.offline.is_none());
     assert!(m.lock().unwrap().log.is_empty());
     // Beside an account the services say doesn't own the game: the same, still no owner.
-    let (_, ep) = mock(|m| m.owns_game = false);
-    let mut accounts = signed_in(&store, &secrets("mc-token", true));
+    let (m, ep) = mock(|m| m.owns_game = false);
+    let mut accounts = signed_in(&store, &secrets("mc-token", false));
     accounts
         .play_as(&store, Player::Offline("Builder_1".into()))
         .unwrap();
     let pass = launch_for_game(&ep, Some("test-client"), &store, &mut accounts).unwrap();
     assert!(pass.session.is_none() && pass.owner.is_none());
     assert!(!accounts.has_owner(&store));
+    assert!(m.lock().unwrap().log.is_empty());
     // A real owner is still found for a signed-in player.
     let (_, ep) = mock(|_| {});
     let mut accounts = signed_in(&store, &secrets("mc-token", true));

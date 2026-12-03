@@ -144,7 +144,7 @@ enum AccountCmd {
     },
     /// Play as this account, or as one of your offline names
     Select { who: String },
-    /// Play offline (single-player, LAN, offline-mode servers) without signing in:
+    /// Play offline (single-player, LAN and offline-mode servers) without signing in:
     /// as NAME (kept to switch back to; 3 to 16 letters, digits or _), or as the name the game
     /// made up
     Offline { name: Option<String> },
@@ -411,10 +411,10 @@ enum InstanceCmd {
         java: bool,
     },
     /// List the instances other launchers keep (Prism Launcher, MultiMC, the official
-    /// launcher, the CurseForge app, the Modrinth App), read without changing anything there
+    /// launcher, the CurseForge app, the Modrinth App, ATLauncher, and the FTB App), read without changing anything there
     Others {
         /// Look in this folder instead: a launcher's folder, a folder of instances (its
-        /// instances/, the CurseForge app's Instances) or one instance
+        /// instances/, the CurseForge app's Instances, or the FTB App's instances) or one instance
         #[arg(long)]
         folder: Option<PathBuf>,
     },
@@ -424,7 +424,7 @@ enum InstanceCmd {
         /// Its name, as `instance others` lists it
         name: String,
         /// Look in this folder instead: a launcher's folder, a folder of instances (its
-        /// instances/, the CurseForge app's Instances) or one instance
+        /// instances/, the CurseForge app's Instances, or the FTB App's instances) or one instance
         #[arg(long)]
         folder: Option<PathBuf>,
         /// The new instance's name (default: the same)
@@ -790,8 +790,7 @@ enum Cmd {
         /// ATLauncher or GDLauncher (default: the launcher's, then every launcher's default)
         #[arg(long, conflicts_with = "download")]
         minecraft: Option<PathBuf>,
-        /// Download Minecraft from Mojang for the signed-in account that owns it, instead of
-        /// using an install
+        /// Download Minecraft from Mojang instead of using an existing install
         #[arg(long)]
         download: bool,
         /// The installed version (default: the selected one)

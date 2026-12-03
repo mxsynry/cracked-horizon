@@ -152,14 +152,11 @@ mod tests {
     }
 
     #[test]
-    fn account_gate_is_preserved_without_opt_in_and_for_signed_lineage() {
+    fn non_developer_offline_play_reaches_preparation_without_sign_in() {
         if let Ok(tag) = std::env::var("OFFLINE_GATE_TEST_TAG") {
             assert!(!enabled(&tag));
             let error = crate::backend::client_as(&tag, None).unwrap_err();
-            assert!(
-                error.contains(crate::i18n::tr(crate::backend::SIGN_IN_HINT)),
-                "{error}"
-            );
+            assert_eq!(error, crate::backend::prepare_hint(&tag));
             return;
         }
         for (tag, opt_in) in [
@@ -178,7 +175,7 @@ mod tests {
             )
             .unwrap();
             let mut child = Command::new(std::env::current_exe().unwrap());
-            child.args(["--include-ignored", "--exact", "developer_offline::tests::account_gate_is_preserved_without_opt_in_and_for_signed_lineage", "--nocapture"])
+            child.args(["--include-ignored", "--exact", "developer_offline::tests::non_developer_offline_play_reaches_preparation_without_sign_in", "--nocapture"])
                 .env("OFFLINE_GATE_TEST_TAG", tag)
                 .env("HORIZON_LAUNCHER_HOME", root.path())
                 .env("HORIZON_HOME", root.path().join("game"))

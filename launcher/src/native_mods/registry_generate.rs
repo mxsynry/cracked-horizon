@@ -416,7 +416,10 @@ mod tests {
         let error = rewrite("src/crates/helper").0.unwrap_err();
         assert_eq!(
             error,
-            "src/crates/helper/Cargo.toml: api can't be optional; the build always supplies the mod API"
+            format!(
+                "{}: api can't be optional; the build always supplies the mod API",
+                Path::new("src/crates/helper").join("Cargo.toml").display()
+            )
         );
         assert_eq!(stage(&bundle, output.path()).unwrap_err(), error);
         write_helper("itoa='1'");

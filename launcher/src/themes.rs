@@ -607,7 +607,7 @@ pub const ROSE_PINE_NIGHT: Night = Night {
     on_accent: 0x191724,
     success: 0x9ccfd8,
     warn: 0xf6c177,
-    danger: 0xeb6f92,
+    danger: 0xef799b,
     art: SkyArt {
         sun: [0xebbcba, 0xc4a7e7, 0x9ccfd8],
         far: 0x403d52,
