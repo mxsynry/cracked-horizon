@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Every 30 minutes: are jobs waiting for a self-hosted runner nobody runs? (.github/workflows/runner-watch.yml)
 
-    python3 tools/ci/runner_watch.py [--dry-run] [--hours 2]
+    python3 tools/ci/runner_watch.py [--repo OWNER/NAME] [--dry-run] [--hours 2]
 
 Several jobs run only on the maintainer's machines (docs/ci-runners.md): the vanilla harnesses need his own copy
 of Minecraft, the macOS builds his Mac. When those machines are off, GitHub keeps such a job queued for up to a day
@@ -17,13 +17,14 @@ runs on GitHub's own runners even when every self-hosted one is gone.
 import argparse
 import datetime as dt
 import json
+import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 TITLE = "CI: self-hosted runners are not taking jobs"
-GUIDE = "https://github.com/horizon-rust/horizon/blob/main/docs/operations.md#self-hosted-runners-are-offline"
 
 # What stops while no runner with this label takes jobs, and what the Team does meanwhile. A job asks for a set of
 # labels; the first of these it asks for names it.
@@ -75,7 +76,7 @@ def pool(labels):
                 ", ".join(label for label in labels if label != "self-hosted"))
 
 
-def body(waiting, now):
+def body(waiting, now, repo):
     pools = {}
     for job in waiting:
         pools.setdefault(pool(job["labels"]), []).append(job)
@@ -91,22 +92,34 @@ def body(waiting, now):
     for label, effect, action in EFFECTS:
         if label in pools:
             lines.append(f"- `{label}`: {effect} {action}")
-    lines += ["", f"The whole procedure: [docs/operations.md]({GUIDE}). This issue closes itself when no job "
+    guide = f"https://github.com/{repo}/blob/main/docs/operations.md#self-hosted-runners-are-offline"
+    lines += ["", f"The whole procedure: [docs/operations.md]({guide}). This issue closes itself when no job "
                   "waits any more."]
     return "\n".join(lines) + "\n"
 
 
-def plan(waiting, issue, now):
+def plan(waiting, issue, now, repo):
     """(action, text): open, update or close the issue, or nothing. issue: the open issue's number or None."""
     if waiting:
-        return ("update" if issue else "open"), body(waiting, now)
+        return ("update" if issue else "open"), body(waiting, now, repo)
     if issue:
         return "close", "🤖 Agent: no job waits for a self-hosted runner any more: closing."
     return None, ""
 
 
 def gh(*arguments):
-    return subprocess.run(["gh", *arguments], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    try:
+        return subprocess.run(["gh", *arguments], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or error.stdout or "").strip() or f"exit code {error.returncode}"
+        raise RuntimeError(f"gh {arguments[0]} failed: {detail}") from error
+
+
+def repository(requested):
+    repo = requested or os.environ.get("GITHUB_REPOSITORY", "")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        raise ValueError("pass --repo OWNER/NAME or set GITHUB_REPOSITORY")
+    return repo
 
 
 def all_jobs(repo, since):
@@ -131,15 +144,16 @@ def open_issue(repo):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--repo", default="horizon-rust/horizon")
+    parser.add_argument("--repo", help="repository to watch (default: GITHUB_REPOSITORY)")
     parser.add_argument("--hours", type=float, default=2.0, help="how long a job may wait before it counts")
     parser.add_argument("--dry-run", action="store_true", help="print what it would do, change nothing")
     args = parser.parse_args()
+    args.repo = repository(args.repo)
     now = dt.datetime.now(dt.timezone.utc)
     since = (now - dt.timedelta(days=2)).strftime("%Y-%m-%d")
     waiting = waiting_jobs(all_jobs(args.repo, since), now, args.hours)
     issue = open_issue(args.repo)
-    action, text = plan(waiting, issue, now)
+    action, text = plan(waiting, issue, now, args.repo)
     print(f"{len(waiting)} job(s) waiting over {args.hours:g} h for a self-hosted runner; issue: {issue}; "
           f"action: {action}")
     if args.dry_run or action is None:
@@ -155,4 +169,8 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (RuntimeError, ValueError) as error:
+        print(f"runner watch: {error}", file=sys.stderr)
+        sys.exit(1)

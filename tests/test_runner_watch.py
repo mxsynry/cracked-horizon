@@ -37,19 +37,46 @@ class WaitingJobs(unittest.TestCase):
 class Plan(unittest.TestCase):
     def test_opens_once_then_updates_then_closes(self):
         waiting = rw.waiting_jobs([job(LIGHT, 3), job(LIGHT, 5, name="claim"), job(MAC_NIGHTLY, 4)], NOW, 2)
-        action, text = rw.plan(waiting, None, NOW)
+        action, text = rw.plan(waiting, None, NOW, "owner/fork")
         self.assertEqual(action, "open")
         self.assertIn("| `horizon-light` | 2 | 5 h | [claim](https://x/claim) |", text)
         self.assertIn("SELF_HOSTED_CI", text)  # the fix for the light pool is named
         self.assertIn("no Nightly is published", text)  # and what the Mac pool stops
         self.assertNotIn("parity job waits", text)  # pools with nothing waiting are left out
-        self.assertEqual(rw.plan(waiting, 42, NOW)[0], "update")
-        self.assertEqual(rw.plan([], 42, NOW)[0], "close")
-        self.assertEqual(rw.plan([], None, NOW), (None, ""))
+        self.assertIn("https://github.com/owner/fork/blob/main/docs/operations.md", text)
+        self.assertEqual(rw.plan(waiting, 42, NOW, "owner/fork")[0], "update")
+        self.assertEqual(rw.plan([], 42, NOW, "owner/fork")[0], "close")
+        self.assertEqual(rw.plan([], None, NOW, "owner/fork"), (None, ""))
 
     def test_an_unknown_label_set_is_still_reported_by_its_labels(self):
         waiting = rw.waiting_jobs([job(["self-hosted", "gpu-box"], 3)], NOW, 2)
-        self.assertIn("| `gpu-box` | 1 |", rw.plan(waiting, None, NOW)[1])
+        self.assertIn("| `gpu-box` | 1 |", rw.plan(waiting, None, NOW, "owner/fork")[1])
+
+
+class Repository(unittest.TestCase):
+    def test_uses_the_actions_repository_and_allows_an_explicit_override(self):
+        with mock.patch.dict(rw.os.environ, {"GITHUB_REPOSITORY": "owner/fork"}, clear=True):
+            self.assertEqual(rw.repository(None), "owner/fork")
+            self.assertEqual(rw.repository("someone/else"), "someone/else")
+            with mock.patch.object(sys, "argv", ["runner_watch.py", "--dry-run"]), \
+                 mock.patch.object(rw, "all_jobs", return_value=[]) as all_jobs, \
+                 mock.patch.object(rw, "open_issue", return_value=None) as open_issue:
+                self.assertEqual(rw.main(), 0)
+                self.assertEqual(all_jobs.call_args.args[0], "owner/fork")
+                open_issue.assert_called_once_with("owner/fork")
+
+    def test_refuses_to_guess_a_repository(self):
+        with mock.patch.dict(rw.os.environ, {}, clear=True):
+            with self.assertRaisesRegex(ValueError, "pass --repo"):
+                rw.repository(None)
+        with self.assertRaisesRegex(ValueError, "pass --repo"):
+            rw.repository("bad/repo/extra")
+
+    def test_cli_errors_include_the_github_reason(self):
+        error = rw.subprocess.CalledProcessError(1, ["gh", "api"], stderr="HTTP 404: Not Found")
+        with mock.patch.object(rw.subprocess, "run", side_effect=error):
+            with self.assertRaisesRegex(RuntimeError, "HTTP 404: Not Found"):
+                rw.gh("api", "repos/owner/fork/actions/runs")
 
 
 class AllJobs(unittest.TestCase):
