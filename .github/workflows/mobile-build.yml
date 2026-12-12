@@ -16,6 +16,10 @@ on:
         type: choice
         options: [both, android, ios]
         default: both
+      companions:
+        description: Also build the Vanilla Java companions
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -24,6 +28,15 @@ env:
   HORIZON_TELEMETRY_URL: 'off'
 
 jobs:
+  java:
+    name: Amethyst
+    if: github.event_name == 'workflow_dispatch' && inputs.companions
+    uses: ./.github/workflows/vanilla-mobile.yml
+    with:
+      platform: ${{ inputs.platform }}
+    secrets:
+      ANDROID_DEV_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEV_KEYSTORE_BASE64 }}
+
   android:
     name: Android ARM64 APK
     if: inputs.platform == 'both' || inputs.platform == 'android'
@@ -101,6 +114,8 @@ jobs:
             --sdk "$ANDROID_HOME" --java-home "${JAVA_HOME_17_X64:-$JAVA_HOME}" --gradle "$(command -v gradle)" \
             --ndk-version 28.2.13676358 --build-tools-version 35.0.0 \
             --dev-build "${GITHUB_RUN_NUMBER}.${GITHUB_SHA:0:12}" --dev-version-code "$((1000 + GITHUB_RUN_NUMBER))"
+          rustc --edition=2024 --test crates/horizon-client/src/android/game_launch.rs -o "$RUNNER_TEMP/launch-tests"
+          "$RUNNER_TEMP/launch-tests"
           cp .local/android/apk/arm64-v8a/horizon-android-public.apk dist/Horizon-Mobile-Android-arm64.apk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -176,6 +191,8 @@ jobs:
             metadata+=(--client-id "$HORIZON_MSA_CLIENT_ID")
           fi
           python3 tools/ci/ios_release.py --stamp-app build-ios/HorizonGame.app "${metadata[@]}"
+          cmp ../distribution/mobile/vanilla/releases.txt \
+            build-ios/HorizonGame.app/Frameworks/HorizonLauncherKit.framework/vanilla-releases.txt
           mkdir -p ipa/Payload
           cp -a build-ios/HorizonGame.app ipa/Payload/
           (cd ipa && zip -qry ../dist/Horizon-Mobile-iOS-unsigned.ipa Payload)

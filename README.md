@@ -40,7 +40,15 @@ For HorizonX's plugin manager and Playit tools, go to **Servers → Open install
 
 ## Android, iPhone and iPad
 
-The Android APK and unsigned iPhone and iPad IPA build alongside the desktop launcher and appear in the same release. The IPA needs signing before installation on a device. Both apps use the native Java Edition 26.3 engine and prepare or import Minecraft files on the device. The build information archives give the base revisions and applied source patches. [Mobile build sources](docs/mobile-builds.md)
+The APK and unsigned IPA use Horizon’s native engine for Minecraft 26.3. Sign the IPA before installing it. In **Play → Vanilla**, choose how to play.
+
+| Mode | What opens | Your saves |
+| --- | --- | --- |
+| Horizon | Your usual native profile and add-ons | Existing worlds |
+| Clean Horizon | The native engine with add-ons disabled | A separate `clean-horizon` folder |
+| Vanilla Java | Your chosen Java release in the Amethyst companion | A separate folder for each release |
+
+Switching native profiles restarts the Android app. On iOS, close the app in the app switcher and reopen it. For Vanilla Java, install the matching [Android or iOS companion](https://github.com/mxsynry/cracked-horizon/actions/workflows/vanilla-mobile.yml), select a release, then tap **Play** in Amethyst. An existing Amethyst installation lets you choose the release there manually. Java on iOS requires a compatible JIT setup. [Mobile installation, build steps and source revisions](docs/mobile-builds.md)
 
 ## Build from source
 

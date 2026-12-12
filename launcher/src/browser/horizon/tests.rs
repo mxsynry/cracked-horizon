@@ -1334,6 +1334,23 @@ fn a_failed_save_puts_the_outdated_file_back() {
     let home = scratch("stale-outdated-save-fails");
     let before = outdated(&home.join(HUD), "horizon-mod.toml", EARLIER);
     let list = old_entry_checked(&home);
+    installed::fail_next_manifest_save();
+    let e = install_from(&index, &Files::LOCAL, &p, &home, &|_, _| {}).unwrap_err();
+    assert!(!installed::manifest_save_failure_pending(), "{e}");
+    assert!(e.contains("mod-browser.json"), "{e}");
+    assert_eq!(fs::read(home.join(HUD)).unwrap(), before, "{e}");
+    assert_eq!(backups(&home), Vec::<PathBuf>::new());
+    assert_eq!(installed::Installed::load(&home).unwrap().entries, list);
+    fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn an_unwritable_manifest_keeps_the_outdated_file() {
+    let index = sample();
+    let p = hud(&index);
+    let home = scratch("stale-outdated-unwritable");
+    let before = outdated(&home.join(HUD), "horizon-mod.toml", EARLIER);
+    let list = old_entry_checked(&home);
     fs::create_dir_all(home.join("mod-browser/downloads")).unwrap();
 
     // Read but not replaced: held without delete sharing on Windows, in a folder that takes no

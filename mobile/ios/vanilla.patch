@@ -1,0 +1,384 @@
+diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
+index 57c85297b9d11b4d993255cb0a22b2d3dc6d8f93..d9a0e57693786ddbff1f9ba01b6d06af0f92b8ac 100644
+--- a/crates/horizon-client/src/entry.rs
++++ b/crates/horizon-client/src/entry.rs
+@@ -17,7 +17,17 @@ fn into_app_sandbox() -> Result<std::path::PathBuf, String> {
+         .ok_or("iOS gave this app no HOME")?;
+     let describe = |error: std::io::Error| format!("{}: {error}", documents.display());
+     std::fs::create_dir_all(&documents).map_err(describe)?;
+-    std::env::set_current_dir(&documents).map_err(describe)?;
++    let game = if horizon_client::import::clean_profile() {
++        let clean = documents.join("clean-horizon");
++        std::fs::create_dir_all(&clean).map_err(describe)?;
++        if !std::fs::symlink_metadata(&clean).map_err(describe)?.is_dir() {
++            return Err("The Clean Horizon folder must be a directory, not a link".into());
++        }
++        clean
++    } else {
++        documents.clone()
++    };
++    std::env::set_current_dir(game).map_err(describe)?;
+     Ok(documents)
+ }
+ 
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index f4d9e18147ece2f06c383ed8312a19bbf6a545e4..19fb04b564a4b11816c0622680e71a12f4bc1b1f 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -11433,6 +11433,14 @@ pub(crate) fn run_with(
+         home: std::env::current_dir()?,
+     };
+     let mut early_settings = Settings::load(&Game::options_path());
++    if horizon_client::import::clean_profile() {
++        early_settings.resource_packs.clear();
++        early_settings.mods.enabled.clear();
++        early_settings.mods.installed.clear();
++        early_settings.horizon.shader_pack.clear();
++        early_settings.shader_packs.clear();
++        early_settings.shader_options = None;
++    }
+     options
+         .mods
+         .capture_code_switches(&early_settings.mods.disabled);
+diff --git a/crates/horizon-client/src/game/modding/mods/catalog.rs b/crates/horizon-client/src/game/modding/mods/catalog.rs
+index f88e98aa99bb37fcd1e56d0b3d687fd03d13f6f4..bcdb4e7914b9f9c4286d63438a2da53c952769f0 100644
+--- a/crates/horizon-client/src/game/modding/mods/catalog.rs
++++ b/crates/horizon-client/src/game/modding/mods/catalog.rs
+@@ -394,6 +394,9 @@ pub(crate) fn read_at(
+     cancel: &Cancellation,
+     mut before_pin: impl FnMut(&Path),
+ ) -> Result<Arc<Catalog>, String> {
++    if horizon_client::import::clean_profile() {
++        return Ok(Arc::new(Catalog::default()));
++    }
+     let mut paths = horizon_mod_package::find(&home.join(horizon_client::mod_list::DIR));
+     paths.retain(|path| !dev.contains(path));
+     paths.extend(dev.iter().cloned());
+diff --git a/crates/horizon-client/src/game/modding/mods/mod.rs b/crates/horizon-client/src/game/modding/mods/mod.rs
+index 5a7da027c5c0bfabaf13beb92852435b2e874e8b..b2826f2bab9ea394f7c73331edf474aa337ae874 100644
+--- a/crates/horizon-client/src/game/modding/mods/mod.rs
++++ b/crates/horizon-client/src/game/modding/mods/mod.rs
+@@ -232,6 +232,11 @@ impl ModsState {
+         game_dir: &std::path::Path,
+         enabled: &std::collections::BTreeSet<String>,
+     ) {
++        if horizon_client::import::clean_profile() {
++            self.selected = Default::default();
++            self.refused = Default::default();
++            return;
++        }
+         self.selected =
+             horizon_mod_package::selection::content_packages(game_dir, enabled, &self.dev)
+                 .filter(|selected| {
+diff --git a/crates/horizon-client/src/game/runtime/launch_options.rs b/crates/horizon-client/src/game/runtime/launch_options.rs
+index abbe1dab99a4a9cb6d846bd559646193aade7e4c..eb60b3d9b864176548dc0eaadfa620bee41bdbad 100644
+--- a/crates/horizon-client/src/game/runtime/launch_options.rs
++++ b/crates/horizon-client/src/game/runtime/launch_options.rs
+@@ -191,7 +191,9 @@ impl Options {
+         // On a phone, the folder an import unpacked into `Documents` is the one a player can reach. On
+         // Linux, the game files a start downloaded live in the game's home (`import::home`). A desktop
+         // without them gives the answer it has always given.
+-        let sandbox = if cfg!(any(target_os = "ios", target_os = "android")) {
++        let sandbox = if cfg!(target_os = "ios") {
++            Some(horizon_client::import::home())
++        } else if cfg!(target_os = "android") {
+             std::env::current_dir().ok()
+         } else if cfg!(target_os = "linux") {
+             Some(horizon_client::import::home())
+diff --git a/crates/horizon-client/src/import.rs b/crates/horizon-client/src/import.rs
+index 97d8b1c56a11005306a48509d3d42ef4229dccb9..5f73c1024d8b7f9ecb912d16efe3698f0cbc49e7 100644
+--- a/crates/horizon-client/src/import.rs
++++ b/crates/horizon-client/src/import.rs
+@@ -277,11 +277,27 @@ pub fn waits_on_screen() -> bool {
+         || std::env::var_os("HORIZON_IMPORT_SCREEN").is_some()
+ }
+ 
++/// A launch has one mod registry. Changing the selection applies on the next cold start.
++pub fn clean_profile() -> bool {
++    static CLEAN: OnceLock<bool> = OnceLock::new();
++    cfg!(target_os = "ios")
++        && *CLEAN.get_or_init(|| {
++            std::env::var_os("HOME").is_some_and(|home| {
++                PathBuf::from(home)
++                    .join("Library/Application Support/horizon-clean-profile")
++                    .is_file()
++            })
++        })
++}
++
+ /// The folder an import writes into: `Documents` on a phone, where the Files app and a cable both
+ /// reach; on Linux the game's home (`HORIZON_HOME`, else `~/.local/share/horizon`), where a start
+ /// downloads the game files once and finds them after; and the working directory everywhere else, and
+ /// in a run that asked for the screen (`HORIZON_IMPORT_SCREEN`), which points the game there.
+ pub fn home() -> PathBuf {
++    if cfg!(target_os = "ios") && let Some(home) = std::env::var_os("HOME") {
++        return PathBuf::from(home).join("Documents");
++    }
+     if cfg!(target_os = "linux") && std::env::var_os("HORIZON_IMPORT_SCREEN").is_none() {
+         return crate::logging::game_home();
+     }
+diff --git a/crates/horizon-mod-host/src/loading.rs b/crates/horizon-mod-host/src/loading.rs
+index c417d3dc94cf535b9b364a84b7be3655b3374fc9..dcf5042a139bc6b60330d8d22b09c653eeddbeeb 100644
+--- a/crates/horizon-mod-host/src/loading.rs
++++ b/crates/horizon-mod-host/src/loading.rs
+@@ -46,9 +46,14 @@ pub fn main_with(
+     horizon_client::entry::start(
+         native,
+         |native, launch| {
+-            let mut wasm =
+-                horizon_mod_wasm::load_installed(launch, &horizon_client::logging::player_dir());
+-            let mut mods = mods;
++            // Still install an empty dispatch table and level inventory for a clean game.
++            let clean = horizon_client::import::clean_profile();
++            let mut wasm = if clean {
++                horizon_mod_wasm::Loaded::default()
++            } else {
++                horizon_mod_wasm::load_installed(launch, &horizon_client::logging::player_dir())
++            };
++            let mut mods = if clean { Vec::new() } else { mods };
+             mods.extend(std::mem::take(&mut wasm.mods));
+             // One installed dispatch order for both targets; ties retain bundle order.
+             let code_manifests: Vec<_> = native
+@@ -82,12 +87,16 @@ pub fn main_with(
+             let code_ids: std::collections::HashSet<_> =
+                 mods.iter().map(|entry| entry.fields().id).collect();
+             let settings = horizon_mod_package::mod_list::ModList::load(&launch.context.game_dir);
+-            let content: Vec<_> = horizon_mod_package::selection::content_packages(
+-                &launch.context.game_dir,
+-                &settings.enabled,
+-                &launch.context.dev_mods,
+-            )
+-            .collect();
++            let content: Vec<_> = if clean {
++                Vec::new()
++            } else {
++                horizon_mod_package::selection::content_packages(
++                    &launch.context.game_dir,
++                    &settings.enabled,
++                    &launch.context.dev_mods,
++                )
++                .collect()
++            };
+             let manifests: Vec<_> = code_manifests
+                 .iter()
+                 .copied()
+diff --git a/packaging/ios/Launcher/GameLink.swift b/packaging/ios/Launcher/GameLink.swift
+index 57f0ccaabfa2dd0a2d5b196012e3c60c50b241ee..ea4f1fc3b750f593e21e26857f2aeb41476eb08f 100644
+--- a/packaging/ios/Launcher/GameLink.swift
++++ b/packaging/ios/Launcher/GameLink.swift
+@@ -6,8 +6,24 @@ import UIKit
+ enum GameFolder {
+     static let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+         ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Documents")
+-    static var saves: URL { documents.appendingPathComponent("saves") }
+-    static var screenshots: URL { documents.appendingPathComponent("screenshots") }
++    static let profile = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
++    static let clean = profile.lastPathComponent == "clean-horizon"
++    private static let selection = URL(fileURLWithPath: NSHomeDirectory())
++        .appendingPathComponent("Library/Application Support/horizon-clean-profile")
++    static var requestedClean: Bool { FileManager.default.fileExists(atPath: selection.path) }
++
++    static func selectClean(_ value: Bool) throws {
++        if value {
++            try FileManager.default.createDirectory(at: selection.deletingLastPathComponent(),
++                                                    withIntermediateDirectories: true)
++            try Data().write(to: selection, options: .atomic)
++        } else if requestedClean {
++            try FileManager.default.removeItem(at: selection)
++        }
++    }
++
++    static var saves: URL { profile.appendingPathComponent("saves") }
++    static var screenshots: URL { profile.appendingPathComponent("screenshots") }
+     static var resources: URL { documents.appendingPathComponent("resources") }
+ 
+     /// Whether imported game files are in place (`import::resources_root`'s second stop).
+diff --git a/packaging/ios/Launcher/Screens/PlayView.swift b/packaging/ios/Launcher/Screens/PlayView.swift
+index 1707c5f56247837fe441e9935b488ce067f7b5c0..602d0fd4dc310d51ee79a98ad31835ee8d3307bc 100644
+--- a/packaging/ios/Launcher/Screens/PlayView.swift
++++ b/packaging/ios/Launcher/Screens/PlayView.swift
+@@ -1,9 +1,12 @@
+ import SwiftUI
++import UIKit
+ 
+ struct PlayView: View {
+     @EnvironmentObject private var store: LauncherStore
+     @EnvironmentObject private var accounts: AccountStore
+     @State private var showAccounts = false
++    @State private var showModes = false
++    @State private var requestedClean = GameFolder.requestedClean
+ 
+     var body: some View {
+         NavigationStack {
+@@ -17,14 +20,26 @@ struct PlayView: View {
+                         Task { await store.load() }
+                     }
+                 case .loaded:
+-                    if let game = store.game { PlayContent(game: game) }
++                    if requestedClean != GameFolder.clean {
++                        ContentUnavailable("Restart to switch profiles", symbol: "arrow.clockwise",
++                                           message: "Close Horizon in the app switcher, then reopen it. Your worlds and add-ons are kept.",
++                                           actionTitle: "Change selection") { showModes = true }
++                    } else if let game = store.game {
++                        PlayContent(game: game)
++                    }
+                 }
+             }
+             .fullScreenCover(isPresented: .constant(store.isLaunching)) { LaunchingView() }
+             // In the navigation bar, so it always sits below the status bar and Dynamic Island.
+             .toolbar {
++                ToolbarItem(placement: .topBarLeading) {
++                    Button("Vanilla") { showModes = true }
++                }
+                 ToolbarItem(placement: .topBarTrailing) { accountButton }
+             }
++            .sheet(isPresented: $showModes) {
++                VanillaView(requestedClean: $requestedClean)
++            }
+             .sheet(isPresented: $showAccounts) {
+                 NavigationStack {
+                     AccountsView().toolbar {
+@@ -53,6 +68,111 @@ struct PlayView: View {
+     }
+ }
+ 
++private struct VanillaView: View {
++    @Binding var requestedClean: Bool
++    @Environment(\.dismiss) private var dismiss
++    @AppStorage("vanilla.release") private var previous = ""
++    @State private var missing: String?
++    @State private var failure: String?
++
++    private final class Resources {}
++    private static let releases: [String] = {
++        guard let file = Bundle(for: Resources.self).url(forResource: "vanilla-releases", withExtension: "txt"),
++              let content = try? String(contentsOf: file, encoding: .utf8) else { return [] }
++        return content.split(separator: "\n").map(String.init)
++    }()
++
++    var body: some View {
++        NavigationStack {
++            List {
++                Section {
++                    profile(false, "Horizon", "Your usual worlds and add-ons")
++                    profile(true, "Clean Horizon", "Separate worlds with add-ons off")
++                } header: {
++                    Text("Native profiles")
++                } footer: {
++                    Text(requestedClean == GameFolder.clean
++                         ? "Switching profiles requires reopening Horizon."
++                         : "Close Horizon in the app switcher and reopen it to apply your choice.")
++                }
++                Section {
++                    if Self.releases.isEmpty {
++                        Text("The release list is missing. Reinstall this build.")
++                    }
++                    ForEach(Self.releases, id: \.self) { id in
++                        Button { openJava(id) } label: {
++                            HStack {
++                                Text("Minecraft \(id)")
++                                Spacer()
++                                if previous == id {
++                                    Text("Last selected").font(.caption).foregroundStyle(.secondary)
++                                }
++                                Image(systemName: "arrow.up.forward.app")
++                            }
++                        }
++                    }
++                } header: {
++                    Text("Vanilla Java")
++                } footer: {
++                    Text("Choose a version, then tap Play in the Amethyst companion. Java requires a compatible runtime and JIT. Each release has separate worlds.")
++                }
++            }
++            .navigationTitle("Vanilla")
++            .navigationBarTitleDisplayMode(.inline)
++            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
++            .alert("Set up Vanilla Java", isPresented: Binding(
++                get: { missing != nil }, set: { if !$0 { missing = nil } }
++            )) {
++                Button("Get companion IPA") {
++                    open("https://github.com/mxsynry/cracked-horizon/actions/workflows/vanilla-mobile.yml")
++                }
++                Button("Open Amethyst") { open("amethyst://") }
++                Button("Cancel", role: .cancel) {}
++            } message: {
++                Text("Install and sign the companion IPA, or choose Minecraft \(previous) manually in an existing Amethyst installation.")
++            }
++            .alert("Couldn't change mode", isPresented: Binding(
++                get: { failure != nil }, set: { if !$0 { failure = nil } }
++            )) { Button("OK", role: .cancel) {} } message: { Text(failure ?? "") }
++        }
++    }
++
++    private func profile(_ clean: Bool, _ title: String, _ detail: String) -> some View {
++        Button {
++            do {
++                try GameFolder.selectClean(clean)
++                requestedClean = clean
++                if clean == GameFolder.clean { dismiss() }
++            } catch { failure = error.localizedDescription }
++        } label: {
++            HStack {
++                VStack(alignment: .leading) {
++                    Text(title)
++                    Text(detail).font(.caption).foregroundStyle(.secondary)
++                }
++                Spacer()
++                if requestedClean == clean { Image(systemName: "checkmark") }
++            }
++        }
++        .accessibilityAddTraits(requestedClean == clean ? .isSelected : [])
++    }
++
++    private func openJava(_ id: String) {
++        guard Self.releases.contains(id), let url = URL(string: "horizonvanilla://play/\(id)") else { return }
++        previous = id
++        UIApplication.shared.open(url, options: [:]) { ok in
++            if !ok { missing = id }
++        }
++    }
++
++    private func open(_ address: String) {
++        guard let url = URL(string: address) else { return }
++        UIApplication.shared.open(url, options: [:]) { ok in
++            if !ok { failure = "Couldn't open the app or download page on this device." }
++        }
++    }
++}
++
+ private struct PlayContent: View {
+     @EnvironmentObject private var store: LauncherStore
+     @EnvironmentObject private var addons: AddonStore
+@@ -79,7 +199,7 @@ private struct PlayContent: View {
+                 Divider().padding(.leading, 16)
+                 InfoRow("Game files", game.installed ? game.downloadSize.byteString : "Not downloaded")
+                 Divider().padding(.leading, 16)
+-                InfoRow("Add-ons", addons.installed.isEmpty ? "None" : "\(addons.installed.count) installed")
++                InfoRow("Add-ons", GameFolder.clean ? "Off" : addons.installed.isEmpty ? "None" : "\(addons.installed.count) installed")
+             }
+             .background(Color(.secondarySystemGroupedBackground),
+                         in: RoundedRectangle(cornerRadius: 22))
+@@ -130,7 +250,8 @@ private struct Hero: View {
+                     .font(.subheadline.weight(.semibold))
+                     .padding(.horizontal, 12).padding(.vertical, 6)
+                     .launcherGlassInteractive()
+-                Text("Horizon")
++                Text(GameFolder.clean ? "Clean Horizon" : "Horizon")
++                    .lineLimit(1).minimumScaleFactor(0.55)
+                     .font(.system(size: 56, weight: .bold, design: .rounded))
+                     .tracking(-1.2)
+                 Text(status)
+diff --git a/packaging/ios/Launcher/TouchControls.swift b/packaging/ios/Launcher/TouchControls.swift
+index 7bc766699795282cd2bf96ae7d212f0e2f272b41..528487da10915a67ad6302c564190e162a27c16a 100644
+--- a/packaging/ios/Launcher/TouchControls.swift
++++ b/packaging/ios/Launcher/TouchControls.swift
+@@ -661,7 +661,7 @@ struct TouchEditorGeometry {
+         pointsPerUnit = CGFloat(scale) / density
+     }
+     static func savedOptions(
+-        at url: URL = GameFolder.documents.appendingPathComponent("options.txt")
++        at url: URL = GameFolder.profile.appendingPathComponent("options.txt")
+     ) -> (limit: Int, forceUnicode: Bool) {
+         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return (0, false) }
+         let lines = text.split(whereSeparator: \.isNewline)

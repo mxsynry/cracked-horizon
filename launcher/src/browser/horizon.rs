@@ -1310,8 +1310,16 @@ fn install_version_guarded(
         false,
     )
     .inspect_err(|_| {
+        // A failed recovery may have left the replacement in place. Keep
+        // the independent backup unless the original bytes are back.
         if let Some(backup) = &displaced {
-            let _ = fs::remove_file(backup);
+            if let (Ok(saved), Ok(current)) =
+                (index::sha256_file(backup), index::sha256_file(&target))
+            {
+                if saved == current {
+                    let _ = fs::remove_file(backup);
+                }
+            }
         }
     })?;
     if let Some(backup) = displaced {

@@ -1,0 +1,113 @@
+"""Exercise the shared mobile catalog, staging and companion package checks."""
+
+import hashlib
+import json
+from pathlib import Path
+import plistlib
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+from mobile import build_sources
+from mobile.vanilla.verify_package import verify
+
+
+class MobileVanillaTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / "vanilla").mkdir()
+        self.list = self.root / "vanilla/releases.txt"
+        self.catalog = b"26.3\n1.21.1\n"
+        self.list.write_bytes(self.catalog)
+
+    def test_catalog_only_accepts_distinct_release_ids(self):
+        with patch.object(build_sources, "MOBILE", self.root):
+            self.list.write_bytes(b"26.3\r\n1.21.1\r\n")
+            self.assertEqual(build_sources.release_catalog(), self.catalog)
+            for invalid in ("", "26.3\n26.3", "26.3\n\n", "1.21-fabric", "1.21/..", "1.21?x=2", "1.21 "):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    self.list.write_text(invalid, encoding="ascii")
+                    build_sources.release_catalog()
+
+    def test_stage_checks_revision_and_preserves_existing_files(self):
+        checkout = self.root / "source"
+        checkout.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=checkout, text=True).strip()
+
+        git("init", "-q")
+        (checkout / "LICENSE").write_text("upstream\n", encoding="ascii")
+        (checkout / "launcher").write_text("before\n", encoding="ascii")
+        git("add", ".")
+        git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "initial")
+        revision = git("rev-parse", "HEAD")
+        (self.root / "ios.patch").write_text(
+            "--- a/launcher\n+++ b/launcher\n@@ -1 +1 @@\n-before\n+after\n", encoding="ascii"
+        )
+        pin = dict(repository="test/port", revision=revision, artifact="test",
+                   catalog="assets/releases.txt", patches=[{"file": "ios.patch"}])
+        destination = checkout / pin["catalog"]
+        with patch.object(build_sources, "MOBILE", self.root), patch.dict(
+            build_sources.PLATFORMS, {"vanilla-ios": pin}
+        ):
+            for name in ("sources.json", "build_sources.py"):
+                (self.root / name).touch()
+            with patch.dict(pin, revision="0" * 40), self.assertRaises(SystemExit):
+                build_sources.stage("vanilla-ios", checkout, "distribution")
+            self.assertEqual(git("status", "--porcelain"), "")
+            build_sources.stage("vanilla-ios", checkout, "distribution")
+            self.assertEqual(destination.read_bytes(), self.catalog)
+            self.assertEqual(git("show", ":launcher"), "after")
+            self.assertEqual(git("show", ":assets/releases.txt"), "26.3\n1.21.1")
+            with ZipFile(checkout / "dist/test-build-info.zip") as archive:
+                info = json.loads(archive.read("BUILD.json"))
+                self.assertEqual(info["catalog_sha256"], hashlib.sha256(self.catalog).hexdigest())
+                self.assertEqual(archive.read("vanilla/releases.txt"), self.catalog)
+                self.assertEqual(archive.read("LICENSE"), b"upstream\n")
+            destination.write_bytes(b"local")
+            with self.assertRaises(SystemExit):
+                build_sources.stage("vanilla-ios", checkout, "distribution")
+            self.assertEqual(destination.read_bytes(), b"local")
+
+    def test_android_checks_runtime_and_release_list(self):
+        path = self.root / "vanilla.apk"
+        with ZipFile(path, "w") as archive:
+            archive.writestr("assets/vanilla-releases.txt", self.catalog)
+            archive.writestr("lib/arm64-v8a/libexample.so", b"ARM64")
+            for part in ("version", "universal.tar.xz"):
+                archive.writestr("assets/components/jre/" + part, b"runtime")
+        with self.assertRaises(KeyError):
+            verify(path, self.catalog)
+        with ZipFile(path, "a") as archive:
+            archive.writestr("assets/components/jre/bin-arm64.tar.xz", b"runtime")
+        verify(path, self.catalog)
+        with self.assertRaisesRegex(ValueError, "release lists differ"):
+            verify(path, b"1.21.1\n")
+
+    def test_ios_rejects_stock_url_scheme_and_missing_runtime(self):
+        path = self.root / "vanilla.ipa"
+        prefix = "Payload/AngelAuraAmethyst.app/"
+
+        def make(scheme, runtime):
+            with ZipFile(path, "w") as archive:
+                info = dict(CFBundleIdentifier="dev.horizon.vanilla", CFBundleExecutable="App",
+                            CFBundleURLTypes=[dict(CFBundleURLSchemes=[scheme])])
+                archive.writestr(prefix + "Info.plist", plistlib.dumps(info))
+                archive.writestr(prefix + "App", b"ARM64")
+                archive.writestr(prefix + "vanilla-releases.txt", self.catalog)
+                if runtime:
+                    archive.writestr(prefix + "java_runtimes/java-21-openjdk/release", b"21")
+
+        make("amethyst", True)
+        with self.assertRaisesRegex(ValueError, "URL scheme"):
+            verify(path, self.catalog)
+        make("horizonvanilla", False)
+        with self.assertRaisesRegex(ValueError, "Java runtime"):
+            verify(path, self.catalog)
+        make("horizonvanilla", True)
+        verify(path, self.catalog)

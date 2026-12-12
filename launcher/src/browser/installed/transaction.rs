@@ -69,9 +69,23 @@ pub(in crate::browser) fn move_new(from: &Path, to: &Path) -> io::Result<()> {
     if let Some(result) = move_new_linux(from, to) {
         return result;
     }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+        let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+        // A hard link followed by an unlink can leave two names on a failed
+        // rollback. The journal relies on each move being all or nothing.
+        // SAFETY: both paths are NUL-terminated and live throughout the call.
+        return if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        };
+    }
     #[cfg(windows)]
     return move_new_windows(from, to);
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     claim_move(from, to)
 }
 
@@ -346,6 +360,12 @@ impl Installed {
         let dir = temp.path().join("prepared");
         let pending = home.join(PENDING);
         let apply = || -> io::Result<()> {
+            // The manifest is published directly in home. A writable child
+            // directory alone is insufficient to commit the transaction.
+            #[cfg(unix)]
+            if fs::metadata(home)?.permissions().readonly() {
+                return Err(ErrorKind::PermissionDenied.into());
+            }
             fs::create_dir(&dir)?;
             let mut changes = Vec::new();
             let mut prepare =

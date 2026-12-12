@@ -17,7 +17,10 @@ crates/horizon-client/assets/horizon/lang/*.json merge=horizon-lang
 # The carried horizon-mixins patch is hashed into its tool's release tag: the same bytes on every OS.
 tools/mixins/*.patch text eol=lf
 mobile/*/*.patch text eol=lf whitespace=-blank-at-eol,-blank-at-eof
+# Unified diff context adds a space before the upstream Info.plist tabs.
+mobile/vanilla/ios.patch whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
 
 # Append-only inventory/ledger tables: independent rows merge without false conflicts (CI still checks syntax and duplicates).
 tools/ci/ignored-tests/*.txt merge=union
 docs/paper-ledger.md merge=union
+mobile/vanilla/releases.txt text eol=lf

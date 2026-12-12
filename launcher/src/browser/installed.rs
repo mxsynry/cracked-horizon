@@ -10,6 +10,17 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 mod transaction;
+
+#[cfg(test)]
+pub(super) fn fail_next_manifest_save() {
+    transaction::FAULT.set(Some("save"));
+}
+
+#[cfg(test)]
+pub(super) fn manifest_save_failure_pending() -> bool {
+    transaction::FAULT.get() == Some("save")
+}
+
 pub(super) use transaction::{checked, move_new, staging};
 
 pub(crate) const MANIFEST: &str = "mod-browser.json";

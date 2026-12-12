@@ -1,0 +1,172 @@
+diff --git a/Natives/CMakeLists.txt b/Natives/CMakeLists.txt
+index 08004e65b9963e81da0fb7728eebe57a791ca8fb..2f744d79968d763ac42110d8e866c6ba9a194606 100644
+--- a/Natives/CMakeLists.txt
++++ b/Natives/CMakeLists.txt
+@@ -5,6 +5,7 @@ configure_file(${CMAKE_CURRENT_LIST_DIR}/config.h.in ${CMAKE_CURRENT_LIST_DIR}/c
+ 
+ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -target arm64-apple-ios -mcpu=apple-a8 -fcommon -fobjc-arc -ObjC -F'${CMAKE_OSX_SYSROOT}/System/Cryptexes/OS/System/Library/Frameworks'")
+ set(CMAKE_C_FLAGS_DEBUG "-funwind-tables -g")
++set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-U,__UISolariumEnabled")
+ 
+ if("${CMAKE_HOST_SYSTEM_NAME}" MATCHES "Linux|^GNU$|Android")
+ set(GLOBAL_LDFLAGS "-isysroot ${CMAKE_OSX_SYSROOT} -Wl,-syslibroot,${CMAKE_OSX_SYSROOT} -fuse-ld=lld")
+diff --git a/Natives/Info.plist b/Natives/Info.plist
+index abd83a593c138f6925eefb085f9d06cda5d57364..0d870998496a8eada007f607eff1c8a8fca6f952 100644
+--- a/Natives/Info.plist
++++ b/Natives/Info.plist
+@@ -9,7 +9,7 @@
+ 	<key>CFBundleDevelopmentRegion</key>
+ 	<string>en</string>
+ 	<key>CFBundleDisplayName</key>
+-	<string>Amethyst</string>
++	<string>Vanilla</string>
+ 	<key>CFBundleExecutable</key>
+ 	<string>AngelAuraAmethyst</string>
+ 	<key>CFBundleIcons</key>
+@@ -74,7 +74,7 @@
+ 		</dict>
+ 	</dict>
+ 	<key>CFBundleIdentifier</key>
+-	<string>org.angelauramc.amethyst</string>
++	<string>dev.horizon.vanilla</string>
+ 	<key>CFBundleInfoDictionaryVersion</key>
+ 	<string>6.0</string>
+ 	<key>CFBundleName</key>
+@@ -89,10 +89,10 @@
+ 	<array>
+ 		<dict>
+ 			<key>CFBundleURLName</key>
+-			<string>org.angelauramc.amethyst.urlscheme</string>
++			<string>dev.horizon.vanilla.urlscheme</string>
+ 			<key>CFBundleURLSchemes</key>
+ 			<array>
+-				<string>amethyst</string>
++				<string>horizonvanilla</string>
+ 			</array>
+ 		</dict>
+ 	</array>
+diff --git a/Natives/JavaLauncher.m b/Natives/JavaLauncher.m
+index abc38cbfe2249cd193768e2df4dd5b2f61cfab1e..3f375f66dd4e3d2e0d1c59ca66daf7f5f7e86bf7 100644
+--- a/Natives/JavaLauncher.m
++++ b/Natives/JavaLauncher.m
+@@ -8,6 +8,7 @@
+ #include <string.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
++#include <mach/mach.h>
+ 
+ #include "utils.h"
+ 
+diff --git a/Natives/LauncherNavigationController.h b/Natives/LauncherNavigationController.h
+index 191b7a020a011573b773c59b7b73797e768df2ef..79abbd5ec71601bece5fa19a91b157dce04b5f62 100644
+--- a/Natives/LauncherNavigationController.h
++++ b/Natives/LauncherNavigationController.h
+@@ -9,6 +9,7 @@ NSMutableArray<NSDictionary *> *localVersionList, *remoteVersionList;
+ 
+ - (void)enterModInstallerWithPath:(NSString *)path hitEnterAfterWindowShown:(BOOL)hitEnter;
+ - (void)fetchLocalVersionList;
++- (void)selectVanillaURL:(NSURL *)url;
+ - (void)setInteractionEnabled:(BOOL)enable forDownloading:(BOOL)downloading;
+ 
+ @end
+diff --git a/Natives/LauncherNavigationController.m b/Natives/LauncherNavigationController.m
+index eee30d99c2b25e21c809d909189988128722f3d7..fcd2ccfd98a122ccabfd963320555b63669c09e4 100644
+--- a/Natives/LauncherNavigationController.m
++++ b/Natives/LauncherNavigationController.m
+@@ -201,6 +201,66 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+     }];
+ }
+ 
++- (void)selectVanillaURL:(NSURL *)url {
++    if (self.task || self.presentedViewController) {
++        showDialog(@"Vanilla", @"Finish the current task and choose the version in Horizon again.");
++        return;
++    }
++    NSString *path = [NSBundle.mainBundle pathForResource:@"vanilla-releases" ofType:@"txt"];
++    NSString *list = path ? [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] : nil;
++    for (NSString *version in [list componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
++        if (!version.length || ![url.absoluteString isEqualToString:
++                [@"horizonvanilla://play/" stringByAppendingString:version]]) continue;
++        [self selectVanillaVersion:version];
++        return;
++    }
++    showDialog(@"Vanilla", @"This release isn't in the installed companion. Update both apps together.");
++}
++
++- (void)selectVanillaVersion:(NSString *)version {
++    PLProfiles *store = PLProfiles.current;
++    NSMutableDictionary *document = [store.profileDict mutableCopy];
++    NSMutableDictionary *profiles = [store.profiles mutableCopy];
++    if (!profiles || !document) {
++        showDialog(@"Vanilla", @"Couldn't read the current profiles.");
++        return;
++    }
++    NSString *folder = [@"horizon-vanilla-" stringByAppendingString:version];
++    NSString *name = [@"Vanilla " stringByAppendingString:version];
++    for (NSString *key in profiles) {
++        NSDictionary *profile = profiles[key];
++        if (![profile[@"gameDir"] isEqualToString:folder]) continue;
++        if (![profile[@"lastVersionId"] isEqualToString:version]) {
++            showDialog(@"Vanilla", @"Another version uses this folder. Check your profiles first.");
++            return;
++        }
++        name = key;
++        break;
++    }
++    if (profiles[name] && ![profiles[name][@"gameDir"] isEqualToString:folder]) {
++        showDialog(@"Vanilla", @"This name is already in use. Rename the other profile first.");
++        return;
++    }
++    NSError *error = nil;
++    NSString *directory = [store.profilePath.stringByDeletingLastPathComponent stringByAppendingPathComponent:folder];
++    if (![NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES
++                                                 attributes:nil error:&error]) {
++        showDialog(@"Vanilla", error.localizedDescription);
++        return;
++    }
++    if (!profiles[name]) {
++        profiles[name] = @{@"name": name, @"lastVersionId": version, @"gameDir": folder};
++    }
++    document[@"profiles"] = profiles;
++    document[@"selectedProfile"] = name;
++    error = saveJSONToFile(document, store.profilePath);
++    if (error) {
++        showDialog(@"Vanilla", error.localizedDescription);
++        return;
++    }
++    [self reloadProfileList];
++}
++
+ // Invoked by: startup, instance change event
+ - (void)reloadProfileList {
+     // Reload local version list
+diff --git a/Natives/SceneDelegate.m b/Natives/SceneDelegate.m
+index 05cb3481b06032f960199cb2c201cdc568b1c524..2f10cde00ceb11c6430d18243bb57ede97c6e15f 100644
+--- a/Natives/SceneDelegate.m
++++ b/Natives/SceneDelegate.m
+@@ -1,4 +1,6 @@
+ #import "SceneDelegate.h"
++#import "LauncherNavigationController.h"
++#import "LauncherSplitViewController.h"
+ #import "ios_uikit_bridge.h"
+ #import "utils.h"
+ 
+@@ -18,6 +20,18 @@ extern UIWindow *mainWindow;
+     mainWindow = self.window;
+     launchInitialViewController(self.window);
+     [self.window makeKeyAndVisible];
++    [self scene:scene openURLContexts:connectionOptions.URLContexts];
++}
++
++- (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts {
++    if (contexts.count != 1) return;
++    NSURL *url = contexts.anyObject.URL;
++    if (![url.scheme isEqualToString:@"horizonvanilla"]) return;
++    LauncherSplitViewController *split = (LauncherSplitViewController *)self.window.rootViewController;
++    if (![split isKindOfClass:LauncherSplitViewController.class]) return;
++    LauncherNavigationController *navigation = (LauncherNavigationController *)split.viewControllers.lastObject;
++    if (![navigation isKindOfClass:LauncherNavigationController.class]) return;
++    [navigation selectVanillaURL:url];
+ }
+ 
+ 

@@ -1,5 +1,7 @@
 ## What's new
 
+- **Play → Vanilla** on Android and iOS offers a clean native profile with separate saves or a Java release in [the Amethyst companion](https://github.com/mxsynry/cracked-horizon/actions/workflows/vanilla-mobile.yml). [Setup and device requirements](https://github.com/mxsynry/cracked-horizon/blob/main/docs/mobile-builds.md)
+- Mod updates on macOS now move files atomically. A failed update keeps the backup if the original file has not been restored.
 - Updated the desktop game and launcher to Horizon upstream `8e1dd440`, including startup cache warming, HTTPS download enforcement, rendering improvements, and multiplayer fixes.
 - The launcher uses HorizonsX 0.3.5 for default local servers on Windows and Linux x64. The existing server controls, worlds, backups, and custom engine settings carry over.
 - Added the Android ARM64 APK and unsigned iPhone and iPad IPA to the launcher build and release. Android falls back with a message when a shader pack cannot load any passes. iOS hides the system bars over the game. Both mobile builds carry the Toggle Sprint fix for keyboards.

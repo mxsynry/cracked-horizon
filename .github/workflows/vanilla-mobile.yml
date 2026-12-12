@@ -1,0 +1,164 @@
+name: Vanilla Java companions
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'mobile/vanilla/**'
+      - 'mobile/sources.json'
+      - 'mobile/build_sources.py'
+      - '.github/workflows/vanilla-mobile.yml'
+  workflow_call:
+    inputs:
+      platform:
+        type: string
+        default: both
+    secrets:
+      ANDROID_DEV_KEYSTORE_BASE64:
+        required: false
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Amethyst companion to build
+        type: choice
+        options: [both, android, ios]
+        default: both
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Vanilla Java APK
+    if: github.event_name == 'push' || inputs.platform == 'both' || inputs.platform == 'android'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: distribution
+          sparse-checkout: mobile
+      - name: Read Amethyst Android pin
+        id: pin
+        working-directory: distribution
+        run: python3 mobile/build_sources.py vanilla-android pin "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.pin.outputs.repository }}
+          ref: ${{ steps.pin.outputs.revision }}
+          submodules: recursive
+          persist-credentials: false
+          path: source
+      - name: Apply Vanilla profile support
+        run: python3 ../distribution/mobile/build_sources.py vanilla-android stage . "$GITHUB_SHA"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '8'
+      - name: Test release links and profile isolation
+        run: |
+          set -euo pipefail
+          classes="$RUNNER_TEMP/vanilla-tests"
+          mkdir -p "$classes"
+          curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o "$classes/json.jar"
+          echo "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  $classes/json.jar" | sha256sum -c -
+          javac -cp "$classes/json.jar" -d "$classes" scripts/VanillaTest.java \
+            app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/VanillaProfiles.java
+          java -cp "$classes:$classes/json.jar" net.kdt.pojavlaunch.VanillaTest app_pojavlauncher/src/main/assets/vanilla-releases.txt
+      - name: Verify and repack the Android Java runtime
+        run: bash ../distribution/mobile/vanilla/android_jre.sh
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          gradle-version: '9.6.1'
+      - name: Build Amethyst and the Android runtime bridge
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37' 'ndk;27.3.13750724' 'build-tools;36.0.0'
+          ./scripts/languagelist_updater.sh
+          gradle :jre_lwjgl3glfw:build --no-daemon
+          gradle :app_pojavlauncher:assembleDebug --no-daemon
+          cp app_pojavlauncher/build/outputs/apk/debug/app_pojavlauncher-debug.apk dist/Horizon-Vanilla-Android.apk
+      - name: Sign and audit companion
+        env:
+          DEV_KEYSTORE: ${{ secrets.ANDROID_DEV_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          apk=dist/Horizon-Vanilla-Android.apk
+          if [[ -n "$DEV_KEYSTORE" ]]; then
+            umask 077
+            keystore=$(mktemp "$RUNNER_TEMP/vanilla-key.XXXXXX")
+            trap 'rm -f "$keystore"' EXIT
+            printf '%s' "$DEV_KEYSTORE" | base64 --decode > "$keystore"
+            "$tools/apksigner" sign --ks "$keystore" --ks-key-alias androiddebugkey \
+              --ks-pass pass:android --key-pass pass:android --v4-signing-enabled false "$apk"
+          fi
+          "$tools/apksigner" verify "$apk"
+          "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/manifest.txt"
+          grep -F 'dev.horizon.vanilla' "$RUNNER_TEMP/manifest.txt"
+          grep -F 'horizonvanilla' "$RUNNER_TEMP/manifest.txt"
+          python3 ../distribution/mobile/vanilla/verify_package.py "$apk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Horizon-Vanilla-Android
+          path: source/dist/Horizon-Vanilla-Android*
+          if-no-files-found: error
+          compression-level: 0
+
+  ios:
+    name: Vanilla Java IPA
+    if: github.event_name == 'push' || inputs.platform == 'both' || inputs.platform == 'ios'
+    runs-on: macos-26
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: distribution
+          sparse-checkout: mobile
+      - name: Read Amethyst iOS pin
+        id: pin
+        working-directory: distribution
+        run: python3 mobile/build_sources.py vanilla-ios pin "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.pin.outputs.repository }}
+          ref: ${{ steps.pin.outputs.revision }}
+          submodules: recursive
+          persist-credentials: false
+          path: source
+      - name: Apply Vanilla profile support
+        run: python3 ../distribution/mobile/build_sources.py vanilla-ios stage . "$GITHUB_SHA"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: zulu
+          java-version: '8'
+      - name: Build and audit the full iOS companion
+        run: |
+          set -euo pipefail
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install make ldid
+          gmake -j"$(sysctl -n hw.ncpu)" package PLATFORM=2 BRANCH=main BOOTJDK="$JAVA_HOME/bin"
+          cp artifacts/org.angelauramc.amethyst-*-ios.ipa dist/Horizon-Vanilla-iOS.ipa
+          python3 ../distribution/mobile/vanilla/verify_package.py dist/Horizon-Vanilla-iOS.ipa
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Horizon-Vanilla-iOS
+          path: source/dist/Horizon-Vanilla-iOS*
+          if-no-files-found: error
+          compression-level: 0

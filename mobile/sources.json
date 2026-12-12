@@ -10,8 +10,15 @@
           "https://github.com/JuanLuci/starling/commit/03d28a0a758ca8eb222f37909f392dccc7619fa1",
           "Horizon Offline toggle sprint fix"
         ]
+      },
+      {
+        "file": "android/vanilla.patch",
+        "from": [
+          "Horizon Offline mobile profile and Java release picker"
+        ]
       }
-    ]
+    ],
+    "catalog": "crates/horizon-client/src/android/vanilla-releases.txt"
   },
   "ios": {
     "repository": "Kelly-Inc/horizon-ios",
@@ -24,7 +31,44 @@
           "https://github.com/CheezerOrg/horizon-mobile/commit/1257f1a29fbaed3e5a3d8b007a692d250f2df64e",
           "Horizon Offline toggle sprint fix"
         ]
+      },
+      {
+        "file": "ios/vanilla.patch",
+        "from": [
+          "Horizon Offline mobile profile and Java release picker"
+        ]
       }
-    ]
+    ],
+    "catalog": "packaging/ios/Launcher/vanilla-releases.txt"
+  },
+  "vanilla-android": {
+    "repository": "AngelAuraMC/Amethyst-Android",
+    "revision": "9423d6054115767b56de7ed0b83ed18fc1eba3c2",
+    "artifact": "Horizon-Vanilla-Android",
+    "patches": [
+      {
+        "file": "vanilla/android.patch",
+        "from": [
+          "Horizon Offline release handoff",
+          "https://github.com/DumDum192/Amethyst-Offline/tree/d915ec3d59c4937b0a0407ca1c31d420697a7012"
+        ]
+      }
+    ],
+    "catalog": "app_pojavlauncher/src/main/assets/vanilla-releases.txt"
+  },
+  "vanilla-ios": {
+    "repository": "AngelAuraMC/Amethyst-iOS",
+    "revision": "f98c4133c72d39e06ceac42b57cc4477c52105fc",
+    "artifact": "Horizon-Vanilla-iOS",
+    "patches": [
+      {
+        "file": "vanilla/ios.patch",
+        "from": [
+          "Horizon Offline release handoff",
+          "https://github.com/DumDum192/Amethyst-Offline/tree/d915ec3d59c4937b0a0407ca1c31d420697a7012"
+        ]
+      }
+    ],
+    "catalog": "Natives/resources/vanilla-releases.txt"
   }
 }

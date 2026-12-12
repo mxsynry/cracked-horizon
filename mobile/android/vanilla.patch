@@ -1,0 +1,946 @@
+diff --git a/crates/horizon-client/src/android/catalog.rs b/crates/horizon-client/src/android/catalog.rs
+index ce9b38b8fb4a1c5b6981a1fbd413ba2656333d51..14565bb36594bba0b0872d26c12c175c5673be78 100644
+--- a/crates/horizon-client/src/android/catalog.rs
++++ b/crates/horizon-client/src/android/catalog.rs
+@@ -56,6 +56,8 @@ impl RendererMode {
+ #[serde(default)]
+ pub struct Config {
+     pub profile: u32,
++    pub clean_horizon: bool,
++    pub vanilla_release: String,
+     pub proxy: Option<String>,
+     pub name: String,
+     pub server: String,
+@@ -115,6 +117,8 @@ impl Default for Config {
+     fn default() -> Self {
+         Self {
+             profile: 0,
++            clean_horizon: false,
++            vanilla_release: String::new(),
+             proxy: None,
+             name: String::new(),
+             server: String::new(),
+@@ -260,6 +264,13 @@ impl Config {
+         // Legacy modpack selections are ignored; their files remain untouched.
+         self.profile_home(home)
+     }
++    pub fn launch_home(&self, home: &Path) -> PathBuf {
++        if self.clean_horizon {
++            home.join("clean-horizon")
++        } else {
++            self.game_home(home)
++        }
++    }
+     pub fn touch_name_changed(&mut self) {
+         let secs = std::time::SystemTime::now()
+             .duration_since(std::time::UNIX_EPOCH)
+diff --git a/crates/horizon-client/src/android/chooser.rs b/crates/horizon-client/src/android/chooser.rs
+index 60f580cf6c7015e98b2a7d53a1dcfd7575e4e36e..7a15812bcc750599ecffa66746e49dcbbe7334aa 100644
+--- a/crates/horizon-client/src/android/chooser.rs
++++ b/crates/horizon-client/src/android/chooser.rs
+@@ -14,6 +14,9 @@ pub(super) enum Kind {
+     Renderer,
+     RenderScale,
+     Profile,
++    Edition,
++    Vanilla,
++    VanillaSetup(&'static str),
+     Orientation,
+     InputHost,
+     UiScale,
+@@ -42,6 +45,64 @@ impl Launcher {
+         };
+         let c = &self.catalog.config;
+         let (title, help, choices) = match kind {
++            Kind::Edition => (
++                "Vanilla options",
++                "Switching native profiles restarts Horizon.",
++                vec![
++                    (
++                        "Horizon".into(),
++                        format!("Profile {} · Your usual add-ons", c.profile + 1),
++                        Action::CleanProfile(false),
++                        !c.clean_horizon,
++                    ),
++                    (
++                        "Clean Horizon".into(),
++                        "No add-ons · Separate worlds".into(),
++                        Action::CleanProfile(true),
++                        c.clean_horizon,
++                    ),
++                    (
++                        "Vanilla Java".into(),
++                        "Choose a release in Amethyst".into(),
++                        Action::Vanilla,
++                        false,
++                    ),
++                ],
++            ),
++            Kind::Vanilla => (
++                "Vanilla · Java Edition",
++                "Choose a release to open in Amethyst.",
++                crate::platform::VANILLA_RELEASES
++                    .lines()
++                    .map(|version| {
++                        let selected = c.vanilla_release == version;
++                        (
++                            format!("Minecraft {version}"),
++                            if selected { "Last selected" } else { "No mod loader" }.into(),
++                            Action::ChooseVanilla(version),
++                            selected,
++                        )
++                    })
++                    .collect(),
++            ),
++            Kind::VanillaSetup(version) => (
++                "Set up Vanilla",
++                "Install the Java companion to select versions.",
++                vec![
++                    (
++                        "Get the companion APK".into(),
++                        "Open GitHub Actions".into(),
++                        Action::VanillaDownload,
++                        false,
++                    ),
++                    (
++                        "Open existing Amethyst".into(),
++                        format!("Select {version} there manually"),
++                        Action::OpenAmethyst,
++                        false,
++                    ),
++                ],
++            ),
+             Kind::Aspect => (
+                 "Aspect ratio",
+                 "Fits the entire picture without stretching. Touch coordinates follow the picture. Portrait swaps width and height.",
+diff --git a/crates/horizon-client/src/android/game_launch.rs b/crates/horizon-client/src/android/game_launch.rs
+index 0282883f5d9947b483c14922d04734037b838797..322886be40173ca9cb222fa143a6d492467a1af5 100644
+--- a/crates/horizon-client/src/android/game_launch.rs
++++ b/crates/horizon-client/src/android/game_launch.rs
+@@ -1,9 +1,19 @@
+ //! Frontend-independent game launch parameters. No launcher widgets or config reads.
+ use std::path::PathBuf;
+ 
++// Native libraries and some mod runtimes live for the whole Android process.
++#[cfg(target_os = "android")]
++pub(crate) static CLEAN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++
++#[cfg(target_os = "android")]
++pub(crate) fn is_clean() -> bool {
++    CLEAN.get().copied().unwrap_or(false)
++}
++
+ #[derive(Clone)]
+ pub(crate) struct LaunchRequest {
+     pub resources: PathBuf,
++    pub clean: bool,
+     pub game_home: PathBuf,
+     pub session_file: Option<PathBuf>,
+     pub offline_name: String,
+@@ -35,6 +45,9 @@ impl LaunchRequest {
+         } else if !self.offline_name.is_empty() {
+             args.extend(["--name".into(), self.offline_name.clone()]);
+         }
++        if self.clean {
++            return args;
++        }
+         if !self.server.is_empty() {
+             args.extend(["--server".into(), self.server.clone()]);
+         }
+@@ -73,6 +86,7 @@ mod tests {
+         LaunchRequest {
+             resources: "resources with spaces".into(),
+             game_home: "profile".into(),
++            clean: false,
+             session_file: None,
+             offline_name: "Offline".into(),
+             server: "example.test".into(),
+@@ -83,6 +97,17 @@ mod tests {
+         }
+     }
+     #[test]
++    fn clean_keeps_identity_but_ignores_quick_join_and_extra_arguments() {
++        let mut r = request();
++        r.clean = true;
++        r.game_home = "clean-horizon".into();
++        r.extra_arguments = vec!["--mod".into(), "custom".into()];
++        assert_eq!(
++            r.arguments(),
++            ["--resources", "resources with spaces", "--game-dir", "clean-horizon", "--name", "Offline"]
++        );
++    }
++    #[test]
+     fn session_identity_wins_over_offline_name() {
+         let mut r = request();
+         r.session_file = Some("private/session.json".into());
+diff --git a/crates/horizon-client/src/android/launcher.rs b/crates/horizon-client/src/android/launcher.rs
+index 6449e17c42762616de4953b33f1774c9f17b1660..38309f7f058ee12c7a75210e374ab7d76cb230bc 100644
+--- a/crates/horizon-client/src/android/launcher.rs
++++ b/crates/horizon-client/src/android/launcher.rs
+@@ -94,7 +94,7 @@ impl Launcher {
+                 &output,
+             )
+         {
+-            let game_home = self.catalog.config.game_home(&self.home);
++            let game_home = self.catalog.config.launch_home(&self.home);
+             let _ = tc.settings.save_to(&game_home.join("horizon-touch.json"));
+             if horizon_client::touch_ui::output_dismisses(&output) {
+                 crate::platform::hide();
+@@ -134,6 +134,7 @@ impl Launcher {
+             }
+         });
+         let mut catalog = Catalog::new(&home);
++        let _ = crate::game_launch::CLEAN.set(catalog.config.clean_horizon);
+         if crate::diagnostics::previous_unclean(&home) {
+             catalog.status = crate::diagnostics::summary(&home);
+         }
+@@ -178,7 +179,7 @@ impl Launcher {
+         );
+         // First run: ensure independent MCPE and GoyControl storage directories exist,
+         // and initialize MCPE Controls as the default active control system on fresh installs.
+-        let game_home = catalog.config.game_home(&home);
++        let game_home = catalog.config.launch_home(&home);
+         horizon_client::touch::Settings::ensure_system_storage(
+             &game_home,
+             horizon_client::touch::ControlStyle::Mcpe,
+@@ -200,7 +201,7 @@ impl Launcher {
+         // Pre-warm Microsoft session in background at startup so pressing Play doesn't stall.
+         let prewarm_session_worker = if crate::account::Accounts::load().selected().is_some() {
+             let id = catalog.config.microsoft_client_id.clone();
+-            let game_home = catalog.config.game_home(&home);
++            let game_home = catalog.config.launch_home(&home);
+             let wardrobe_home = home.join("wardrobe");
+             let (tx, rx) = mpsc::channel();
+             std::thread::spawn(move || {
+@@ -448,7 +449,7 @@ impl Launcher {
+         }
+         crate::platform::hide();
+         if let Some(tc) = &mut self.control_editor {
+-            let game_home = self.catalog.config.game_home(&self.home);
++            let game_home = self.catalog.config.launch_home(&self.home);
+             if tc.request_editor_back() {
+                 let _ = tc.settings.save_to(&game_home.join("horizon-touch.json"));
+                 self.control_editor = None;
+@@ -512,6 +513,13 @@ impl Launcher {
+         if self.login.pending() {
+             return Ok(());
+         }
++        if self.catalog.config.clean_horizon != crate::game_launch::is_clean()
++            || (self.catalog.config.clean_horizon
++                && std::env::var_os("HORIZON_GAME_LIBRARY").is_some())
++        {
++            self.catalog.status = "Close and reopen Horizon to switch profiles.".into();
++            return Ok(());
++        }
+         crate::diagnostics::heartbeat(
+             "play_requested",
+             || serde_json::json!({"renderer":self.catalog.config.renderer.label(),"resolution_percent":self.catalog.config.render_scale.percent()}),
+@@ -528,7 +536,7 @@ impl Launcher {
+                 self.launching = true;
+                 self.error = None;
+                 self.catalog.status = "Launching Minecraft 26.3...".into();
+-                let game_home = self.catalog.config.game_home(&self.home);
++                let game_home = self.catalog.config.launch_home(&self.home);
+                 if !self.session_ready && crate::account::Accounts::load().selected().is_some() {
+                     let id = self.catalog.config.microsoft_client_id.clone();
+                     let wardrobe_home = self.home.join("wardrobe");
+@@ -579,25 +587,27 @@ impl Launcher {
+             )?;
+             crate::platform::hide();
+             self.catalog.config.save(&self.home)?;
+-            self.catalog.config.apply_experimental_to_game(&self.home);
+-            // Migrate the earlier launcher preset once; subsequent edits belong to Key Binds.
+-            let keypad_path = self
+-                .catalog
+-                .config
+-                .game_home(&self.home)
+-                .join("horizon-keypad.json");
+-            if self.catalog.config.keypad_controls && !keypad_path.exists() {
+-                if let Some(dir) = keypad_path.parent() {
+-                    std::fs::create_dir_all(dir)?;
+-                }
+-                horizon_client::keypad::Settings {
+-                    enabled: true,
+-                    ..Default::default()
++            if !self.catalog.config.clean_horizon {
++                self.catalog.config.apply_experimental_to_game(&self.home);
++                // Migrate the earlier launcher preset once; subsequent edits belong to Key Binds.
++                let keypad_path = self
++                    .catalog
++                    .config
++                    .game_home(&self.home)
++                    .join("horizon-keypad.json");
++                if self.catalog.config.keypad_controls && !keypad_path.exists() {
++                    if let Some(dir) = keypad_path.parent() {
++                        std::fs::create_dir_all(dir)?;
++                    }
++                    horizon_client::keypad::Settings {
++                        enabled: true,
++                        ..Default::default()
++                    }
++                    .save(&keypad_path)?;
+                 }
+-                .save(&keypad_path)?;
++                self.catalog.config.keypad_controls = false;
+             }
+-            self.catalog.config.keypad_controls = false;
+-            let game_home = self.catalog.config.game_home(&self.home);
++            let game_home = self.catalog.config.launch_home(&self.home);
+             if !self.session_ready && crate::account::Accounts::load().selected().is_some() {
+                 let id = self.catalog.config.microsoft_client_id.clone();
+                 let wardrobe_home = self.home.join("wardrobe");
+@@ -636,7 +646,7 @@ impl Launcher {
+                 self.wardrobe
+                     .prepare_game(&self.catalog.config.name, &game_home)?;
+             }
+-            let extra_arguments = if crate::PUBLIC_BUILD {
++            let extra_arguments = if crate::PUBLIC_BUILD || self.catalog.config.clean_horizon {
+                 Vec::new()
+             } else {
+                 match std::fs::read(self.home.join("android-launch.json")) {
+@@ -672,6 +682,7 @@ impl Launcher {
+                     .join(".local/horizon-client")
+                     .join(horizon_core::VANILLA_VERSION),
+                 game_home,
++                clean: self.catalog.config.clean_horizon,
+                 session_file: self.prepared_session.take(),
+                 offline_name: crate::catalog::truncate_player_name(&self.catalog.config.name),
+                 server: self.catalog.config.server.clone(),
+@@ -999,7 +1010,7 @@ impl ApplicationHandler for Launcher {
+                                 library.prepare_game(
+                                     &root,
+                                     &prepared.key,
+-                                    &self.catalog.config.game_home(&self.home),
++                                    &self.catalog.config.launch_home(&self.home),
+                                     cloud,
+                                 )
+                             });
+diff --git a/crates/horizon-client/src/android/launcher_pages.rs b/crates/horizon-client/src/android/launcher_pages.rs
+index 0ba99ae34e0065cb3a8edb3a718e3cae76accadc..86d9a552edd35cedaacb10ae13c835b7c2a289c5 100644
+--- a/crates/horizon-client/src/android/launcher_pages.rs
++++ b/crates/horizon-client/src/android/launcher_pages.rs
+@@ -271,6 +271,12 @@ pub(super) enum Action {
+     Page(Page),
+     SettingsCat(SettingsCategory),
+     Play,
++    Edition,
++    CleanProfile(bool),
++    Vanilla,
++    ChooseVanilla(&'static str),
++    VanillaDownload,
++    OpenAmethyst,
+     PauseInstall,
+     CancelInstall,
+     PauseCatalogDownload,
+@@ -1610,7 +1616,7 @@ impl Launcher {
+                     Action::CancelInstall,
+                 );
+             } else {
+-                let game_home = self.catalog.config.game_home(&self.home);
++                let game_home = self.catalog.config.launch_home(&self.home);
+                 let touch_cfg = horizon_client::touch::Settings::load_from(
+                     &game_home.join("horizon-touch.json"),
+                 );
+@@ -1640,24 +1646,23 @@ impl Launcher {
+                 let bento_y = notice_y + notice_h + v_gap;
+                 let bento_h = (total_avail_h - hero_h - notice_h - v_gap * 2.0).max(94.0);
+ 
+-                // Mandatory Archive & Migration Notice: Horizon Android -> Diamond Launcher + Discord CTA
+                 ui.rounded(content_x, notice_y, content_w, notice_h, 8.0, mc_diamond_soft());
+                 ui.stroke_rounded(content_x, notice_y, content_w, notice_h, 8.0, 2.0, mc_diamond_accent());
+-                let (disc_r, text_w) = if narrow_play {
++                let (versions, text_w) = if narrow_play {
+                     (
+                         [content_x + 12.0, notice_y + 42.0, (content_w - 24.0).max(96.0), 38.0],
+                         (content_w - 24.0).max(80.0),
+                     )
+                 } else {
+-                    let disc_w = (content_w * 0.30).clamp(112.0, 140.0);
++                    let button_w = (content_w * 0.30).clamp(112.0, 140.0);
+                     (
+                         [
+-                            content_x + content_w - disc_w - 8.0,
++                            content_x + content_w - button_w - 8.0,
+                             notice_y + 5.0,
+-                            disc_w,
++                            button_w,
+                             notice_h - 10.0,
+                         ],
+-                        (content_w - disc_w - 28.0).max(80.0),
++                        (content_w - button_w - 28.0).max(80.0),
+                     )
+                 };
+                 ui.text_clipped(
+@@ -1667,7 +1672,7 @@ impl Launcher {
+                     notice_y + 6.0,
+                     text_w,
+                     mc_diamond_accent(),
+-                    "ARCHIVING SOON • MOVING TO DIAMOND LAUNCHER",
++                    "Vanilla",
+                 );
+                 ui.text_clipped(
+                     Face::Regular,
+@@ -1676,14 +1681,14 @@ impl Launcher {
+                     notice_y + 23.0,
+                     text_w,
+                     my3_text(),
+-                    "Horizon Android will soon be archived and replaced by Diamond Launcher.",
++                    "Clean Horizon or Java Edition",
+                 );
+-                ui.rounded(disc_r[0], disc_r[1], disc_r[2], disc_r[3], 6.0, my3_accent());
++                ui.rounded(versions[0], versions[1], versions[2], versions[3], 6.0, my3_accent());
+                 ui.stroke_rounded(
+-                    disc_r[0],
+-                    disc_r[1],
+-                    disc_r[2],
+-                    disc_r[3],
++                    versions[0],
++                    versions[1],
++                    versions[2],
++                    versions[3],
+                     6.0,
+                     2.0,
+                     color::with_alpha(my3_text(), 0.25),
+@@ -1691,11 +1696,13 @@ impl Launcher {
+                 ui.centered_fit(
+                     Face::SemiBold,
+                     12.0,
+-                    disc_r,
++                    versions,
+                     my3_on_accent(),
+-                    "Join Discord",
++                    "Choose mode",
+                 );
+-                self.targets.push((disc_r, Action::Discord));
++                if !self.launching && !self.launch_pending_tick {
++                    self.targets.push(([content_x, notice_y, content_w, notice_h], Action::Edition));
++                }
+ 
+                 // 1. Obsidian Minecraft Hero Banner Card with crisp 2px pixel frame & Split Button CTA
+                 ui.m3_tonal_card(content_x, card_y, content_w, hero_h, 18.0, true);
+@@ -1770,7 +1777,11 @@ impl Launcher {
+                     } else {
+                         "Download Minecraft 26.3"
+                     };
+-                    let prof_label = format!("Profile {} v", self.catalog.config.profile + 1);
++                    let prof_label = if self.catalog.config.clean_horizon {
++                        String::from("Clean v")
++                    } else {
++                        format!("Profile {} v", self.catalog.config.profile + 1)
++                    };
+                     let (lead_r, trail_r) = ui.m3_split_button(
+                         split_x,
+                         split_y,
+@@ -1782,7 +1793,11 @@ impl Launcher {
+                         true,
+                     );
+                     self.targets.push((lead_r, Action::Play));
+-                    self.targets.push((trail_r, Action::Profile));
++                    self.targets.push((trail_r, if self.catalog.config.clean_horizon {
++                        Action::Edition
++                    } else {
++                        Action::Profile
++                    }));
+                 }
+ 
+                 let hero_text_max = if narrow_play {
+@@ -1793,7 +1808,9 @@ impl Launcher {
+                 let hero_title = ui.fit_text(
+                     Face::SemiBold,
+                     20.5,
+-                    if installed {
++                    if self.catalog.config.clean_horizon {
++                        "Clean Horizon"
++                    } else if installed {
+                         "Ready to play"
+                     } else if compact {
+                         "Your Java worlds"
+@@ -1814,8 +1831,12 @@ impl Launcher {
+                     Face::Regular,
+                     12.5,
+                     &format!(
+-                        "Minecraft 26.3 • Profile {} • {}",
+-                        self.catalog.config.profile + 1,
++                        "Minecraft 26.3 • {} • {}",
++                        if self.catalog.config.clean_horizon {
++                            "Add-ons off".to_string()
++                        } else {
++                            format!("Profile {}", self.catalog.config.profile + 1)
++                        },
+                         self.catalog.config.renderer.label()
+                     ),
+                     hero_text_max,
+@@ -7895,6 +7916,51 @@ impl Launcher {
+                 self.catalog.browse(&self.home);
+             }
+             Some(Action::Play) => self.action(events)?,
++            Some(Action::Edition) => self.open_chooser(chooser::Kind::Edition),
++            Some(Action::CleanProfile(clean)) => {
++                self.chooser = None;
++                if self.worker.is_some() || self.login.pending() || self.session_worker.is_some() {
++                    self.catalog.status = "Finish the current task before restarting Horizon.".into();
++                } else if self.catalog.config.clean_horizon != clean {
++                    self.catalog.config.clean_horizon = clean;
++                    match self.catalog.config.save(&self.home) {
++                        Ok(()) => {
++                            self.catalog.status = "Restarting Horizon to switch profiles…".into();
++                            crate::android::restart_app();
++                        }
++                        Err(error) => {
++                            self.catalog.config.clean_horizon = !clean;
++                            self.catalog.status = format!("Could not switch profiles: {error}");
++                        }
++                    }
++                }
++            }
++            Some(Action::Vanilla) => self.open_chooser(chooser::Kind::Vanilla),
++            Some(Action::ChooseVanilla(version)) => {
++                self.catalog.config.vanilla_release = version.into();
++                if let Err(error) = self.catalog.config.save(&self.home) {
++                    self.catalog.status = format!("Could not remember this release: {error}");
++                }
++                if crate::platform::open_vanilla(version) {
++                    self.chooser = None;
++                } else {
++                    self.open_chooser(chooser::Kind::VanillaSetup(version));
++                }
++            }
++            Some(Action::VanillaDownload) => {
++                self.chooser = None;
++                if !crate::platform::open_url(
++                    "https://github.com/mxsynry/cracked-horizon/actions/workflows/vanilla-mobile.yml",
++                ) {
++                    self.catalog.status = "Could not open the Vanilla download page.".into();
++                }
++            }
++            Some(Action::OpenAmethyst) => {
++                self.chooser = None;
++                if !crate::platform::open_amethyst() {
++                    self.catalog.status = "Amethyst is not installed. Use Vanilla to get the companion.".into();
++                }
++            }
+             Some(Action::WardrobeKind(cape)) => {
+                 self.wardrobe.set_tab(cape);
+                 self.catalog.scroll = 0.0;
+diff --git a/crates/horizon-client/src/android/platform.rs b/crates/horizon-client/src/android/platform.rs
+index 34fd191842253533b5afcfef4f67e3558acc1403..279cd0198d06e5b3b748610cd73cd0bc62e434d8 100644
+--- a/crates/horizon-client/src/android/platform.rs
++++ b/crates/horizon-client/src/android/platform.rs
+@@ -451,10 +451,54 @@ pub fn open_documents(id: &str) -> bool {
+     })
+     .is_some()
+ }
++pub const VANILLA_RELEASES: &str = include_str!("vanilla-releases.txt");
++
++/// Only a bundled release ID crosses the app boundary. The Java launcher owns its session.
++pub fn open_vanilla(version: &str) -> bool {
++    if !VANILLA_RELEASES.lines().any(|id| id == version) {
++        return false;
++    }
++    open_intent(&format!("horizonvanilla://play/{version}"), Some("dev.horizon.vanilla"))
++}
++
++pub fn open_amethyst() -> bool {
++    with_context(|env, activity| {
++        let manager = env
++            .call_method(activity, "getPackageManager", "()Landroid/content/pm/PackageManager;", &[])?
++            .l()?;
++        for id in ["org.angelauramc.amethyst.debug", "org.angelauramc.amethyst"] {
++            let name = JObject::from(env.new_string(id)?);
++            let intent = env
++                .call_method(
++                    &manager,
++                    "getLaunchIntentForPackage",
++                    "(Ljava/lang/String;)Landroid/content/Intent;",
++                    &[JValue::Object(&name)],
++                )?
++                .l()?;
++            if !intent.is_null() {
++                env.call_method(
++                    activity,
++                    "startActivity",
++                    "(Landroid/content/Intent;)V",
++                    &[JValue::Object(&intent)],
++                )?;
++                return Ok(true);
++            }
++        }
++        Ok(false)
++    })
++    .unwrap_or(false)
++}
++
+ pub fn open_url(url: &str) -> bool {
+     if !url.starts_with("https://") && !url.starts_with("http://") {
+         return false;
+     }
++    open_intent(url, None)
++}
++
++fn open_intent(url: &str, package: Option<&str>) -> bool {
+     with_context(|env, activity| {
+         let address = JObject::from(env.new_string(url)?);
+         let uri = env
+@@ -471,6 +515,15 @@ pub fn open_url(url: &str) -> bool {
+             "(Ljava/lang/String;Landroid/net/Uri;)V",
+             &[JValue::Object(&action), JValue::Object(&uri)],
+         )?;
++        if let Some(package) = package {
++            let name = JObject::from(env.new_string(package)?);
++            env.call_method(
++                &intent,
++                "setPackage",
++                "(Ljava/lang/String;)Landroid/content/Intent;",
++                &[JValue::Object(&name)],
++            )?;
++        }
+         env.call_method(
+             activity,
+             "startActivity",
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index fc86a61062c7a52ec61d41ee24a581ed9db90912..5d77bd05b695a1cd520e6b87c2762c51228ed4af 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -21452,7 +21452,15 @@ pub(crate) fn android_game(arguments: Vec<String>) -> Result<Box<dyn Application
+         options.spikes = Some(50.0);
+     }
+     horizon_client::spans::enable(options.spikes.is_some());
+-    let settings = Settings::load(&std::env::current_dir()?.join("options.txt"));
++    let mut settings = Settings::load(&std::env::current_dir()?.join("options.txt"));
++    if crate::game_launch::is_clean() {
++        settings.resource_packs.clear();
++        settings.mods.enabled.clear();
++        settings.mods.installed.clear();
++        settings.horizon.shader_pack.clear();
++        settings.shader_packs.clear();
++        settings.shader_options = None;
++    }
+     let root = options.resources.clone();
+     horizon_threads::put_helpers_behind();
+     Behaviours::set_cache_dir(std::env::current_dir()?.join(".horizon-cache"));
+diff --git a/crates/horizon-client/src/game/android_bundled.rs b/crates/horizon-client/src/game/android_bundled.rs
+index cf7294b1186032e819a3f0a23123e2bc75e39f2a..ce18ca7c77bac91f9faf559c58bd00522ef64acd 100644
+--- a/crates/horizon-client/src/game/android_bundled.rs
++++ b/crates/horizon-client/src/game/android_bundled.rs
+@@ -164,6 +164,10 @@ fn runtime() -> &'static Mutex<DynamicRuntimeState> {
+ /// Live check whether `mod_id` is enabled in Options > Mods / Launcher across both the
+ /// Client Window thread and the Singleplayer Integrated Server thread.
+ pub(super) fn native_on_check(game: &Game<'_>, mod_id: &str) -> bool {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return false;
++    }
+     if let Some(live_disabled) = horizon_client::mod_list::is_live_disabled(mod_id) {
+         return !live_disabled;
+     }
+@@ -171,6 +175,10 @@ pub(super) fn native_on_check(game: &Game<'_>, mod_id: &str) -> bool {
+ }
+ 
+ pub(super) fn candidate_profile_roots() -> Vec<PathBuf> {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return Vec::new();
++    }
+     let mut roots = Vec::new();
+     if let Some(parent) = Game::options_path().parent() {
+         roots.push(parent.to_path_buf());
+@@ -977,6 +985,10 @@ fn enchantment_description(ench_id: &str) -> Option<&'static str> {
+ // ============================================================================
+ 
+ pub(super) fn native_key(game: &mut Game<'_>, key: &str, pressed: bool) {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return;
++    }
+     let _ = (&game, &key, &pressed);
+     #[cfg(target_os = "android")]
+     {
+@@ -1038,6 +1050,10 @@ pub(super) fn native_key(game: &mut Game<'_>, key: &str, pressed: bool) {
+ }
+ 
+ pub(super) fn native_wheel(game: &mut Game<'_>, steps: f32, claimed: &mut bool) {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return;
++    }
+     let _ = (&game, &steps, &claimed);
+     #[cfg(target_os = "android")]
+     {
+@@ -1046,6 +1062,10 @@ pub(super) fn native_wheel(game: &mut Game<'_>, steps: f32, claimed: &mut bool)
+ }
+ 
+ pub(super) fn native_zoom(game: &Game<'_>, zoom: &mut Option<NativeZoom>) {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return;
++    }
+     let _ = (&game, &zoom);
+     #[cfg(target_os = "android")]
+     {
+@@ -1071,6 +1091,10 @@ pub(super) fn native_zoom(game: &Game<'_>, zoom: &mut Option<NativeZoom>) {
+ }
+ 
+ pub(super) fn native_mods(game: &mut Game<'_>, mods: &mut Vec<NativeMod>) {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return;
++    }
+     let _ = (&game, &mods);
+     #[cfg(target_os = "android")]
+     {
+@@ -1097,6 +1121,10 @@ pub(super) fn native_mods(game: &mut Game<'_>, mods: &mut Vec<NativeMod>) {
+ }
+ 
+ pub(super) fn native_settings(game: &mut Game<'_>, mod_id: &str, buttons: &mut Vec<String>) {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return;
++    }
+     let _ = (&game, &mod_id, &buttons);
+     #[cfg(target_os = "android")]
+     {
+@@ -1329,6 +1357,10 @@ pub(super) fn native_settings(game: &mut Game<'_>, mod_id: &str, buttons: &mut V
+ }
+ 
+ pub(super) fn native_settings_click(game: &mut Game<'_>, mod_id: &str, button: usize) {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return;
++    }
+     let _ = (&game, &mod_id, &button);
+     #[cfg(target_os = "android")]
+     {
+@@ -1650,6 +1682,10 @@ pub(super) fn native_settings_click(game: &mut Game<'_>, mod_id: &str, button: u
+ }
+ 
+ pub(super) fn native_minimap(game: &Game<'_>, minimap: &mut Option<NativeMinimap>) {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return;
++    }
+     let _ = (&game, &minimap);
+     #[cfg(target_os = "android")]
+     {
+@@ -1658,6 +1694,10 @@ pub(super) fn native_minimap(game: &Game<'_>, minimap: &mut Option<NativeMinimap
+ }
+ 
+ pub(super) fn native_frame(game: &mut Game<'_>, elapsed: Duration) {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return;
++    }
+     let _ = (&game, &elapsed);
+     #[cfg(target_os = "android")]
+     {
+@@ -1666,6 +1706,10 @@ pub(super) fn native_frame(game: &mut Game<'_>, elapsed: Duration) {
+ }
+ 
+ pub(super) fn native_panel_event(game: &mut Game<'_>, mod_id: &str, event: &NativePanelEvent) {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return;
++    }
+     let _ = (&game, &mod_id, &event);
+     #[cfg(target_os = "android")]
+     {
+@@ -1674,6 +1718,10 @@ pub(super) fn native_panel_event(game: &mut Game<'_>, mod_id: &str, event: &Nati
+ }
+ 
+ pub(super) fn native_command(game: &mut Game<'_>, command: &str, ran: &mut bool) {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return;
++    }
+     let _ = (&game, &command, &ran);
+     #[cfg(target_os = "android")]
+     {
+@@ -1734,6 +1782,10 @@ pub(super) fn native_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
+ }
+ 
+ pub(super) fn native_tick(game: &mut Game<'_>) {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return;
++    }
+     ensure_dynamic_mods_loaded(game, false);
+     let mut play_thunder: Option<([f64; 3], f32, f32, i32)> = None;
+     let mut want_fullbright: Option<f32> = None;
+@@ -1848,6 +1900,10 @@ pub(super) fn native_tick(game: &mut Game<'_>) {
+ }
+ 
+ pub(super) fn native_camera_shake(game: &Game<'_>, partial: f32, shake: &mut NativeShake) {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return;
++    }
+     let Ok(guard) = runtime().lock() else {
+         return;
+     };
+@@ -1893,6 +1949,10 @@ pub(super) fn native_hud(
+     batch: &mut horizon_client::hud::HudBatch,
+     corners: &mut horizon_client::extras_hud::Corners,
+ ) {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return;
++    }
+     ensure_dynamic_mods_loaded(game, false);
+     use horizon_client::extras::Corner;
+ 
+@@ -2187,6 +2247,10 @@ pub(super) fn native_tooltip(
+     stack: &horizon_client::items::ItemStack,
+     lines: &mut Vec<(horizon_client::text::Text, u32)>,
+ ) {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return;
++    }
+     ensure_dynamic_mods_loaded(game, false);
+     let Ok(guard) = runtime().lock() else {
+         return;
+@@ -2280,6 +2344,10 @@ pub(super) fn native_right_click_block(
+     face: [i32; 3],
+     canceled: &mut bool,
+ ) {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return;
++    }
+     if *canceled || game.remote.is_some() || game.spectator() {
+         return;
+     }
+@@ -2527,6 +2595,10 @@ pub(super) fn native_use_item_on(
+     face: [i32; 3],
+     claimed: &mut bool,
+ ) {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return;
++    }
+     if *claimed {
+         return;
+     }
+@@ -2539,6 +2611,10 @@ pub(super) fn native_use_item(
+     stack: &horizon_client::items::ItemStack,
+     claimed: &mut bool,
+ ) {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return;
++    }
+     if *claimed {
+         return;
+     }
+@@ -2603,6 +2679,10 @@ pub(super) fn native_destroy_block(
+     state: horizon_world::registry::BlockStateId,
+     _canceled: &mut bool,
+ ) {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return;
++    }
+     if game.remote.is_some() || game.spectator() {
+         return;
+     }
+@@ -2808,6 +2888,10 @@ pub(super) fn native_visuals(
+     rims: &mut Vec<NativeBlockRim>,
+     lights: &mut Vec<NativeColoredLight>,
+ ) {
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        return;
++    }
+     let Ok(guard) = runtime().lock() else {
+         return;
+     };
+diff --git a/crates/horizon-client/src/game/mods.rs b/crates/horizon-client/src/game/mods.rs
+index 306e3e7795ca220cb35a43c6c63bb341a371057d..628a07a428418291094b537b0a1f44f5718d2cec 100644
+--- a/crates/horizon-client/src/game/mods.rs
++++ b/crates/horizon-client/src/game/mods.rs
+@@ -258,6 +258,16 @@ pub(super) fn content_root(
+     use horizon_mods::{Capability, Content, Package};
+     register_standalone_models();
+     register_layer_definitions();
++    #[cfg(target_os = "android")]
++    if crate::game_launch::is_clean() {
++        if !horizon_protocol::mod_list::is_set() {
++            horizon_protocol::mod_list::set_local(Vec::new());
++        }
++        register_mob_effects(&[]);
++        register_entity_types(&[]);
++        register_menu_types(&[]);
++        return root.to_owned();
++    }
+     let here = Game::options_path()
+         .parent()
+         .map(std::path::Path::to_path_buf)
+@@ -673,6 +683,10 @@ impl Game<'_> {
+ #[cfg(not(feature = "mods"))]
+ impl Game<'_> {
+     pub(super) fn start_mods(&mut self) {
++        #[cfg(target_os = "android")]
++        if crate::game_launch::is_clean() {
++            return;
++        }
+         let dir = Self::options_path().with_file_name(mod_list::DIR);
+         let mut paths = horizon_mods::find(&dir);
+         let home_dir = horizon_client::logging::private_home().join(mod_list::DIR);
+@@ -819,6 +833,10 @@ impl Game<'_> {
+ impl Game<'_> {
+     /// Reads `horizon-mods/` and the dev mods, and starts the ones turned on.
+     pub(super) fn start_mods(&mut self) {
++        #[cfg(target_os = "android")]
++        if crate::game_launch::is_clean() {
++            return;
++        }
+         let dir = Self::options_path().with_file_name(mod_list::DIR);
+         let dev = &self.mods.dev;
+         let mut paths = horizon_mods::find(&dir);
+diff --git a/packaging/android/AndroidManifest.xml b/packaging/android/AndroidManifest.xml
+index 9e2475bb0a79a85f93526c66213018982834a998..754261737a79bd1679326c2b21f701a7befc43e0 100644
+--- a/packaging/android/AndroidManifest.xml
++++ b/packaging/android/AndroidManifest.xml
+@@ -9,6 +9,10 @@
+     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+     <uses-feature android:name="android.software.leanback" android:required="false" />
++    <queries>
++        <package android:name="org.angelauramc.amethyst.debug" />
++        <package android:name="org.angelauramc.amethyst" />
++    </queries>
+     <application android:label="Horizon Android" android:appCategory="game" android:icon="@drawable/launcher_icon" android:banner="@drawable/tv_banner" android:extractNativeLibs="true" android:usesCleartextTraffic="false">
+         <provider android:name="dev.horizon.android.HorizonDocumentsProvider" android:authorities="${applicationId}.documents" android:exported="true" android:grantUriPermissions="true" android:permission="android.permission.MANAGE_DOCUMENTS">
+             <intent-filter>
+diff --git a/packaging/android/java/dev/horizon/android/HorizonActivity.java b/packaging/android/java/dev/horizon/android/HorizonActivity.java
+index fb948c7a1104b0bda560ba5391e433685dc7e1b1..4f9105e128c18ed5bfd32a4df504274f606f1cb5 100644
+--- a/packaging/android/java/dev/horizon/android/HorizonActivity.java
++++ b/packaging/android/java/dev/horizon/android/HorizonActivity.java
+@@ -48,12 +48,27 @@ public final class HorizonActivity extends android.app.NativeActivity {
+         applyHighRefreshRate(this, preferredRefreshHz);
+     }
+ 
++    // Choose the bundled library before NativeActivity loads any user-built code.
++    private boolean cleanProfile() {
++        java.io.File config = new java.io.File(getFilesDir(), "android-launcher.json");
++        if (!config.exists()) return false;
++        try (java.io.BufferedReader input = new java.io.BufferedReader(
++                new java.io.InputStreamReader(new java.io.FileInputStream(config), "UTF-8"))) {
++            StringBuilder json = new StringBuilder();
++            String line;
++            while ((line = input.readLine()) != null) json.append(line);
++            return new org.json.JSONObject(json.toString()).optBoolean("clean_horizon", false);
++        } catch (java.io.IOException | org.json.JSONException error) {
++            return true;
++        }
++    }
++
+     private void loadGame() {
+         if (loaded) {
+             return;
+         }
+         loaded = true;
+-        java.io.File build = NativeMods.chosen(this, versionName());
++        java.io.File build = cleanProfile() ? null : NativeMods.chosen(this, versionName());
+         if (build != null) {
+             try {
+                 android.system.Os.setenv("HORIZON_GAME_LIBRARY", build.getPath(), true);
