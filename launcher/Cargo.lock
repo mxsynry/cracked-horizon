@@ -3147,7 +3147,7 @@ version = "0.1.0"
 
 [[package]]
 name = "horizon-launcher"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
@@ -3495,6 +3495,7 @@ dependencies = [
  "ruzstd",
  "serde",
  "serde_json",
+ "sha2",
  "ureq",
 ]
 

@@ -4,7 +4,7 @@
 
 ## Source revisions
 
-The desktop merge incorporates 90 upstream commits through `35b7fc87`. The table compares the reviewed mobile branches to that same upstream commit using GitHub's comparison API. A dash means GitHub could not compare the two histories. [Horizon upstream](https://github.com/horizon-rust/horizon/commit/35b7fc87da9f7b794d714b1be8f3a265620a6199)
+The table compares the reviewed mobile branches to the upstream revision used during the mobile review, `35b7fc87`, using GitHub's comparison API. A dash means GitHub could not compare the two histories. [Horizon upstream](https://github.com/horizon-rust/horizon/commit/35b7fc87da9f7b794d714b1be8f3a265620a6199)
 
 | Project | Ahead | Behind | Integration |
 | --- | ---: | ---: | --- |

@@ -54,6 +54,6 @@ The [Horizon game build workflow](https://github.com/mxsynry/cracked-horizon/act
 
 ## Credits and license
 
-Based on Horizon by Ludovic Marie, the Horizon Team, and its contributors. This fork draws inspiration from FreeSM, Horizon Offline Launcher, Elyhorizon, and Horizon Atlas. [Desktop upstream revision](https://github.com/horizon-rust/horizon/commit/35b7fc87da9f7b794d714b1be8f3a265620a6199) · [Mobile and hosting credits](docs/mobile-builds.md)
+Based on Horizon by Ludovic Marie, the Horizon Team, and its contributors. This fork draws inspiration from FreeSM, Horizon Offline Launcher, Elyhorizon, and Horizon Atlas. [Desktop upstream revision](https://github.com/horizon-rust/horizon/commit/8e1dd4400312fe507c9e9dc9ccc429f1666aac2a) · [Mobile and hosting credits](docs/mobile-builds.md)
 
 Horizon is licensed under the [GNU LGPL v3 or later](LICENSE). Earlier MIT code and dependency notices are preserved in [LICENSES](LICENSES) and [Third Party Notices](THIRD_PARTY_NOTICES.md). This project is unaffiliated with Mojang and Microsoft.
