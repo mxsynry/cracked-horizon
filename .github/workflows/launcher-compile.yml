@@ -3,6 +3,7 @@ name: launcher compile
 on:
   push:
     branches: [main, launcher, 'launcher-*']
+    tags: ['launcher-v*']
     paths:
       - 'launcher/**'
       - 'crates/**'
@@ -31,25 +32,32 @@ jobs:
           - name: linux-x64
             os: ubuntu-22.04
             binary: horizon-launcher
+            archive: Horizon-Offline-linux-x64.tar.gz
           - name: macos-arm64
             os: macos-15
             binary: horizon-launcher
+            archive: Horizon-Offline-macOS-AppleSilicon.zip
           - name: macos-x64
             os: macos-15
             target: x86_64-apple-darwin
             binary: horizon-launcher
+            archive: Horizon-Offline-macOS-Intel.zip
           - name: windows-x64
             os: windows-latest
             binary: horizon-launcher.exe
             rustflags: -C target-feature=+crt-static
+            archive: Horizon-Offline-windows-x64.zip
           - name: windows-arm64
             os: windows-11-vs2026-arm
             target: aarch64-pc-windows-msvc
             binary: horizon-launcher.exe
             rustflags: -C target-feature=+crt-static
+            archive: Horizon-Offline-windows-arm64.zip
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
       TARGET: ${{ matrix.target }}
+      LAUNCHER_BINARY: target/${{ matrix.target && format('{0}/', matrix.target) || '' }}release/${{ matrix.binary }}
+      RELEASE_PUSH: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
       HORIZON_MSA_CLIENT_ID: ${{ vars.HORIZON_MSA_CLIENT_ID }}
       HORIZON_CURSEFORGE_API_KEY: ${{ github.event_name != 'pull_request' && secrets.HORIZON_CURSEFORGE_API_KEY || '' }}
     defaults:
@@ -79,6 +87,17 @@ jobs:
           if ! xcrun metal --version > /dev/null 2>&1; then
             echo 'LAUNCHER_FEATURES=gpui_platform/runtime_shaders' >> "$GITHUB_ENV"
           fi
+      - name: Set launcher version from tag
+        if: env.RELEASE_PUSH == 'true'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^launcher-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'Use a tag like launcher-v0.4.1' >&2
+            exit 1
+          fi
+          printf 'HORIZON_LAUNCHER_VERSION=%s\nHORIZON_LAUNCHER_TAG=%s\n' \
+            "${RELEASE_TAG#launcher-v}" "$RELEASE_TAG" >> "$GITHUB_ENV"
       - name: Compile and test
         run: |
           set -euo pipefail
@@ -107,8 +126,67 @@ jobs:
           export HORIZON_LAUNCHER_NO_SELF_UPDATE=1 HORIZON_NO_AUDIO=1
           cargo test "${args[@]}"
           cargo build "${args[@]}"
+      - name: Package launcher
+        if: env.RELEASE_PUSH == 'true'
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+          PLATFORM: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            HORIZON_MACOS_OFFLINE=1 bash ../packaging/macos/package.sh \
+              "$LAUNCHER_BINARY" "$HORIZON_LAUNCHER_VERSION" release "${PLATFORM#macos-}"
+          else
+            bundle=$(mktemp -d)
+            trap 'rm -rf "$bundle"' EXIT
+            cp "$LAUNCHER_BINARY" "$bundle/"
+            cp -R ../LICENSE ../LICENSES "$bundle/"
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              output="$PWD/release/$ARCHIVE"
+              (cd "$bundle" && python3 -m zipfile -c "$output" horizon-launcher.exe LICENSE LICENSES)
+            else
+              tar -czf "release/$ARCHIVE" -C "$bundle" horizon-launcher LICENSE LICENSES
+            fi
+          fi
+          test -f "release/$ARCHIVE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: horizon-launcher-${{ matrix.name }}
-          path: launcher/target/${{ matrix.target && format('{0}/', matrix.target) || '' }}release/${{ matrix.binary }}
+          path: ${{ env.RELEASE_PUSH == 'true' && format('launcher/release/{0}', matrix.archive) || format('launcher/{0}', env.LAUNCHER_BINARY) }}
           if-no-files-found: error
+
+  publish:
+    name: Publish launcher release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/launcher-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: launcher-publish-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: horizon-launcher-*
+          merge-multiple: true
+      - name: Create GitHub release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          archives=(Horizon-Offline-*.zip Horizon-Offline-*.tar.gz)
+          if [[ ${#archives[@]} -eq 0 ]]; then
+            echo 'No launcher archives were downloaded' >&2
+            exit 1
+          fi
+          sha256sum "${archives[@]}" > SHA256SUMS
+          gh release create "$RELEASE_TAG" --verify-tag --generate-notes \
+            --title "Horizon Offline ${RELEASE_TAG#launcher-v}" "${archives[@]}" SHA256SUMS
