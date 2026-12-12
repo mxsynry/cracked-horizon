@@ -1,6 +1,6 @@
 ## What's new
 
-- Updated the desktop game and launcher to Horizon upstream `35b7fc87`, including interrupted modpack and resource pack recovery.
+- Updated the desktop game and launcher to Horizon upstream `8e1dd440`, including startup cache warming, HTTPS download enforcement, rendering improvements, and multiplayer fixes.
 - The launcher uses HorizonsX 0.3.5 for default local servers on Windows and Linux x64. The existing server controls, worlds, backups, and custom engine settings carry over.
 - Added the Android ARM64 APK and unsigned iPhone and iPad IPA to the launcher build and release. Android falls back with a message when a shader pack cannot load any passes. iOS hides the system bars over the game. Both mobile builds carry the Toggle Sprint fix for keyboards.
 - Offline names and skin heads show in the account switcher. Import public skins from Minecraft, Ely.by, or TLauncher and keep them for offline play.

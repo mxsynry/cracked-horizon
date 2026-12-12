@@ -7,18 +7,36 @@ on:
     paths:
       - 'launcher/**'
       - 'crates/**'
+      - 'mobile/**'
+      - 'packaging/horizonx/**'
       - 'packaging/icons/**'
+      - 'packaging/macos/**'
+      - 'docs/launcher-release.md'
       - '.github/workflows/launcher-compile.yml'
+      - '.github/workflows/mobile-build.yml'
   pull_request:
     paths:
       - 'launcher/**'
       - 'crates/**'
+      - 'mobile/**'
+      - 'packaging/horizonx/**'
       - 'packaging/icons/**'
+      - 'packaging/macos/**'
       - '.github/workflows/launcher-compile.yml'
+      - '.github/workflows/mobile-build.yml'
   workflow_dispatch:
+    inputs:
+      draft_release:
+        description: Create a draft GitHub release after every platform passes
+        type: boolean
+        default: true
 
 permissions:
   contents: read
+
+concurrency:
+  group: launcher-compile-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -32,34 +50,29 @@ jobs:
           - name: linux-x64
             os: ubuntu-22.04
             binary: horizon-launcher
-            archive: Horizon-Offline-linux-x64.tar.gz
           - name: macos-arm64
             os: macos-15
             binary: horizon-launcher
-            archive: Horizon-Offline-macOS-AppleSilicon.zip
           - name: macos-x64
-            os: macos-15
+            os: macos-15-intel
             target: x86_64-apple-darwin
             binary: horizon-launcher
-            archive: Horizon-Offline-macOS-Intel.zip
           - name: windows-x64
             os: windows-latest
             binary: horizon-launcher.exe
             rustflags: -C target-feature=+crt-static
-            archive: Horizon-Offline-windows-x64.zip
           - name: windows-arm64
             os: windows-11-vs2026-arm
             target: aarch64-pc-windows-msvc
             binary: horizon-launcher.exe
             rustflags: -C target-feature=+crt-static
-            archive: Horizon-Offline-windows-arm64.zip
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
       TARGET: ${{ matrix.target }}
-      LAUNCHER_BINARY: target/${{ matrix.target && format('{0}/', matrix.target) || '' }}release/${{ matrix.binary }}
-      RELEASE_PUSH: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
       HORIZON_MSA_CLIENT_ID: ${{ vars.HORIZON_MSA_CLIENT_ID }}
       HORIZON_CURSEFORGE_API_KEY: ${{ github.event_name != 'pull_request' && secrets.HORIZON_CURSEFORGE_API_KEY || '' }}
+      BIN: ${{ matrix.target && format('target/{0}/release/{1}', matrix.target, matrix.binary) || format('target/release/{0}', matrix.binary) }}
+      PACKAGE: ${{ matrix.name }}
     defaults:
       run:
         working-directory: launcher
@@ -80,25 +93,14 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev libasound2-dev
+          sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev
       - name: Use runtime Metal shaders if needed
         if: runner.os == 'macOS'
         run: |
           if ! xcrun metal --version > /dev/null 2>&1; then
             echo 'LAUNCHER_FEATURES=gpui_platform/runtime_shaders' >> "$GITHUB_ENV"
           fi
-      - name: Set launcher version from tag
-        if: env.RELEASE_PUSH == 'true'
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          if [[ ! "$RELEASE_TAG" =~ ^launcher-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo 'Use a tag like launcher-v0.4.1' >&2
-            exit 1
-          fi
-          printf 'HORIZON_LAUNCHER_VERSION=%s\nHORIZON_LAUNCHER_TAG=%s\n' \
-            "${RELEASE_TAG#launcher-v}" "$RELEASE_TAG" >> "$GITHUB_ENV"
-      - name: Compile and test
+      - name: Test
         run: |
           set -euo pipefail
           args=(--release --locked)
@@ -125,68 +127,139 @@ jobs:
           export HORIZON_LAUNCHER_DESKTOP="$scratch/desktop"
           export HORIZON_LAUNCHER_NO_SELF_UPDATE=1 HORIZON_NO_AUDIO=1
           cargo test "${args[@]}"
-          cargo build "${args[@]}"
-      - name: Package launcher
-        if: env.RELEASE_PUSH == 'true'
-        env:
-          ARCHIVE: ${{ matrix.archive }}
-          PLATFORM: ${{ matrix.name }}
+      - name: Build
         run: |
           set -euo pipefail
-          mkdir -p release
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            HORIZON_MACOS_OFFLINE=1 bash ../packaging/macos/package.sh \
-              "$LAUNCHER_BINARY" "$HORIZON_LAUNCHER_VERSION" release "${PLATFORM#macos-}"
-          else
-            bundle=$(mktemp -d)
-            trap 'rm -rf "$bundle"' EXIT
-            cp "$LAUNCHER_BINARY" "$bundle/"
-            cp -R ../LICENSE ../LICENSES "$bundle/"
-            if [[ "$RUNNER_OS" == Windows ]]; then
-              output="$PWD/release/$ARCHIVE"
-              (cd "$bundle" && python3 -m zipfile -c "$output" horizon-launcher.exe LICENSE LICENSES)
-            else
-              tar -czf "release/$ARCHIVE" -C "$bundle" horizon-launcher LICENSE LICENSES
-            fi
-          fi
-          test -f "release/$ARCHIVE"
+          args=(--release --locked)
+          [[ -z "$TARGET" ]] || args+=(--target "$TARGET")
+          [[ -z "${LAUNCHER_FEATURES:-}" ]] || args+=(--features "$LAUNCHER_FEATURES")
+          cargo build "${args[@]}" --bin horizon-launcher
+      - name: Bundle the HorizonsX server engine
+        if: matrix.name == 'linux-x64' || matrix.name == 'windows-x64'
+        run: python3 ../packaging/horizonx/bundle.py "$PACKAGE" dist/engines/horizonsx
+      - name: Package launcher
+        run: |
+          set -euo pipefail
+          version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          mkdir -p dist
+          files=(LICENSE LICENSES)
+          [[ ! -d dist/engines ]] || files+=(engines)
+          case "$RUNNER_OS" in
+            macOS)
+              HORIZON_MACOS_OFFLINE=1 bash ../packaging/macos/package.sh "$BIN" "$version" dist "${PACKAGE#macos-}"
+              ;;
+            Windows)
+              cp "$BIN" dist/horizon-launcher.exe
+              cp ../LICENSE dist/
+              cp -R ../LICENSES dist/
+              (cd dist && python3 -m zipfile -c "Horizon-Offline-$PACKAGE.zip" horizon-launcher.exe "${files[@]}")
+              ;;
+            Linux)
+              cp "$BIN" dist/horizon-launcher
+              cp ../LICENSE dist/
+              cp -R ../LICENSES dist/
+              tar -C dist -czf "dist/Horizon-Offline-$PACKAGE.tar.gz" horizon-launcher "${files[@]}"
+              ;;
+          esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: horizon-launcher-${{ matrix.name }}
-          path: ${{ env.RELEASE_PUSH == 'true' && format('launcher/release/{0}', matrix.archive) || format('launcher/{0}', env.LAUNCHER_BINARY) }}
+          name: Horizon-Offline-${{ matrix.name }}
+          path: launcher/dist/Horizon-Offline-*
           if-no-files-found: error
+          compression-level: 0
 
-  publish:
-    name: Publish launcher release
-    needs: build
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/launcher-v')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+  mobile:
+    name: Android and iOS
+    uses: ./.github/workflows/mobile-build.yml
+    with:
+      platform: both
+    secrets:
+      ANDROID_DEV_KEYSTORE_BASE64: ${{ github.event_name != 'pull_request' && secrets.ANDROID_DEV_KEYSTORE_BASE64 || '' }}
+
+  release:
+    name: Draft launcher release
+    if: >-
+      (github.ref == 'refs/heads/main' &&
+        (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.draft_release))) ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/launcher-v'))
+    needs: [build, mobile]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     concurrency:
-      group: launcher-publish-${{ github.ref }}
+      group: launcher-draft-release
       cancel-in-progress: false
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            docs/launcher-release.md
+            launcher/Cargo.toml
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: dist
-          pattern: horizon-launcher-*
+          pattern: Horizon-*
           merge-multiple: true
-      - name: Create GitHub release
-        working-directory: dist
+          path: dist
+      - name: Create draft with checksums
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          archives=(Horizon-Offline-*.zip Horizon-Offline-*.tar.gz)
-          if [[ ${#archives[@]} -eq 0 ]]; then
-            echo 'No launcher archives were downloaded' >&2
+          if [[ "$GITHUB_REF" != refs/heads/main && "$GITHUB_REF" != refs/tags/launcher-v* ]]; then
+            echo "::notice::Draft releases are built from main or a launcher version tag."
+            exit 0
+          fi
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("launcher/Cargo.toml", "rb"))["package"]["version"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="launcher-v$version"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "::error::Use the tag $tag for launcher/Cargo.toml version $version."
             exit 1
           fi
-          sha256sum "${archives[@]}" > SHA256SUMS
-          gh release create "$RELEASE_TAG" --verify-tag --generate-notes \
-            --title "Horizon Offline ${RELEASE_TAG#launcher-v}" "${archives[@]}" SHA256SUMS
+
+          assets=(
+            Horizon-Offline-linux-x64.tar.gz
+            Horizon-Offline-macOS-AppleSilicon.zip
+            Horizon-Offline-macOS-Intel.zip
+            Horizon-Offline-windows-x64.zip
+            Horizon-Offline-windows-arm64.zip
+            Horizon-Mobile-Android-arm64.apk
+            Horizon-Mobile-Android-arm64-build-info.zip
+            Horizon-Mobile-iOS-unsigned.ipa
+            Horizon-Mobile-iOS-build-info.zip
+          )
+          for asset in "${assets[@]}"; do
+            if [[ ! -s "dist/$asset" ]]; then
+              echo "::error::Missing release asset $asset"
+              exit 1
+            fi
+          done
+          (cd dist && sha256sum "${assets[@]}" > SHA256SUMS)
+          assets+=(SHA256SUMS)
+          assets=("${assets[@]/#/dist/}")
+
+          if release=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish \
+            --jq '[.isDraft, .targetCommitish] | @tsv'); then
+            IFS=$'\t' read -r draft previous <<< "$release"
+            if [[ "$draft" != true ]]; then
+              echo "::notice::$tag is already published. Archives are available in this run."
+              exit 0
+            fi
+            if [[ "$previous" =~ ^[0-9a-f]{40}$ && "$previous" != "$GITHUB_SHA" ]]; then
+              status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$previous" --jq .status)
+              if [[ "$status" == ahead ]]; then
+                echo "::notice::$tag already has a draft from a newer commit."
+                exit 0
+              fi
+            fi
+            gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --notes-file docs/launcher-release.md
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+              --title "Horizon Offline $version" --notes-file docs/launcher-release.md "${assets[@]}"
+          fi

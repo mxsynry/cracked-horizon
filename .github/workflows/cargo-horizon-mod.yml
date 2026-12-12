@@ -17,6 +17,9 @@ on:
       - '.github/workflows/cargo-horizon-mod.yml'
 permissions:
   contents: read
+concurrency:
+  group: cargo-horizon-mod-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   plan:
     runs-on: blacksmith-2vcpu-ubuntu-2404
@@ -25,6 +28,11 @@ jobs:
       platforms: ${{ steps.platforms.outputs.platforms }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: /tools/horizon_mod_binstall.py
+          sparse-checkout-cone-mode: false
       - id: platforms
         env:
           EVENT: ${{ github.event_name }}
@@ -44,6 +52,10 @@ jobs:
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: .
+          shared-key: cargo-horizon-mod-${{ matrix.target }}
       - name: The aarch64 Linux linker
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         run: |
@@ -87,6 +99,13 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /crates/cargo-horizon-mod/Cargo.toml
+            /tools/horizon_mod_binstall.py
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: cargo-horizon-mod-*

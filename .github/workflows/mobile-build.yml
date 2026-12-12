@@ -1,0 +1,197 @@
+name: Horizon mobile build
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        type: string
+        default: both
+    secrets:
+      ANDROID_DEV_KEYSTORE_BASE64:
+        required: false
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Mobile app to build
+        type: choice
+        options: [both, android, ios]
+        default: both
+
+permissions:
+  contents: read
+
+env:
+  HORIZON_TELEMETRY_URL: 'off'
+
+jobs:
+  android:
+    name: Android ARM64 APK
+    if: inputs.platform == 'both' || inputs.platform == 'android'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/source/.local/ci-target
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: distribution
+          sparse-checkout: mobile
+      - name: Read Android source pin
+        id: pin
+        working-directory: distribution
+        run: python3 mobile/build_sources.py android pin "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.pin.outputs.repository }}
+          ref: ${{ steps.pin.outputs.revision }}
+          persist-credentials: false
+          path: source
+      - name: Apply Horizon Offline source changes
+        run: python3 ../distribution/mobile/build_sources.py android stage . "$GITHUB_SHA"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          gradle-version: '8.14'
+      - name: Install Android build tools
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)
+          fi
+          test -x "$sdkmanager"
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
+          rustup target add aarch64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: source -> .local/ci-target
+          shared-key: horizon-mobile-android-arm64
+          cache-on-failure: true
+      - name: Restore Android signing identity
+        env:
+          DEV_KEYSTORE: ${{ github.event_name != 'pull_request' && secrets.ANDROID_DEV_KEYSTORE_BASE64 || '' }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$DEV_KEYSTORE" ]]; then
+            umask 077
+            keystore=$(mktemp "$RUNNER_TEMP/horizon-android-key.XXXXXX")
+            printf '%s' "$DEV_KEYSTORE" | base64 --decode > "$keystore"
+            {
+              printf 'HORIZON_ANDROID_KEYSTORE=%s\n' "$keystore"
+              printf 'HORIZON_ANDROID_KEYSTORE_PASSWORD=android\n'
+              printf 'HORIZON_ANDROID_KEY_ALIAS=androiddebugkey\n'
+              printf 'HORIZON_ANDROID_KEY_PASSWORD=android\n'
+            } >> "$GITHUB_ENV"
+          fi
+      - name: Build and audit the public APK
+        run: |
+          set -euo pipefail
+          python3 tools/android_prepare.py --java-home "$JAVA_HOME"
+          python3 tools/android_build.py --abi arm64-v8a --public --profile fast \
+            --sdk "$ANDROID_HOME" --java-home "${JAVA_HOME_17_X64:-$JAVA_HOME}" --gradle "$(command -v gradle)" \
+            --ndk-version 28.2.13676358 --build-tools-version 35.0.0 \
+            --dev-build "${GITHUB_RUN_NUMBER}.${GITHUB_SHA:0:12}" --dev-version-code "$((1000 + GITHUB_RUN_NUMBER))"
+          cp .local/android/apk/arm64-v8a/horizon-android-public.apk dist/Horizon-Mobile-Android-arm64.apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Horizon-Mobile-Android-arm64
+          path: source/dist/Horizon-Mobile-Android-arm64*
+          if-no-files-found: error
+          compression-level: 0
+
+  ios:
+    name: iOS and iPadOS ARM64 IPA
+    if: inputs.platform == 'both' || inputs.platform == 'ios'
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      IOS_TARGET: aarch64-apple-ios
+      IPHONEOS_DEPLOYMENT_TARGET: '16.0'
+      HORIZON_MSA_CLIENT_ID: ${{ vars.HORIZON_MSA_CLIENT_ID }}
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: distribution
+          sparse-checkout: mobile
+      - name: Read iOS source pin
+        id: pin
+        working-directory: distribution
+        run: python3 mobile/build_sources.py ios pin "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.pin.outputs.repository }}
+          ref: ${{ steps.pin.outputs.revision }}
+          persist-credentials: false
+          path: source
+      - name: Apply Horizon Offline source changes
+        run: python3 ../distribution/mobile/build_sources.py ios stage . "$GITHUB_SHA"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
+        with:
+          toolchain: stable
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: source
+          shared-key: horizon-mobile-ios-arm64
+          cache-on-failure: true
+      - name: Check Xcode and build the game
+        run: |
+          set -euo pipefail
+          bash tools/ci/ios-toolchain.sh
+          command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
+          cargo build --release --locked --target "$IOS_TARGET" -p horizon-official --no-default-features --features audio,horizon-extras
+      - name: Bundle and audit the unsigned app
+        run: |
+          set -euo pipefail
+          (cd packaging/ios && xcodegen generate)
+          HORIZON_GAME_PREBUILT=1 xcodebuild -project packaging/ios/HorizonIOS.xcodeproj \
+            -target HorizonGame -configuration Release -sdk iphoneos -arch arm64 \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY= CODE_SIGNING_REQUIRED=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf CONFIGURATION_BUILD_DIR="$PWD/build-ios" \
+            build > xcode-game-build.log 2>&1 || { tail -60 xcode-game-build.log; exit 1; }
+          metadata=(--expect-commit "$GITHUB_SHA" --run-number "$GITHUB_RUN_NUMBER" --run-attempt "$GITHUB_RUN_ATTEMPT")
+          if [[ -n "$HORIZON_MSA_CLIENT_ID" ]]; then
+            metadata+=(--client-id "$HORIZON_MSA_CLIENT_ID")
+          fi
+          python3 tools/ci/ios_release.py --stamp-app build-ios/HorizonGame.app "${metadata[@]}"
+          mkdir -p ipa/Payload
+          cp -a build-ios/HorizonGame.app ipa/Payload/
+          (cd ipa && zip -qry ../dist/Horizon-Mobile-iOS-unsigned.ipa Payload)
+          python3 tools/ci/ios_release.py dist/Horizon-Mobile-iOS-unsigned.ipa "${metadata[@]}" \
+            --require-launcher --minimum-ios "$IPHONEOS_DEPLOYMENT_TARGET"
+      - name: Save Xcode failure log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-xcode-failure-${{ github.run_attempt }}
+          path: source/xcode-game-build.log
+          retention-days: 7
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Horizon-Mobile-iOS
+          path: source/dist/Horizon-Mobile-iOS-*
+          if-no-files-found: error
+          compression-level: 0

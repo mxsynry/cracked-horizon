@@ -2,9 +2,15 @@
 
 **launcher compile** builds the Android ARM64 APK and unsigned iPhone and iPad IPA alongside the desktop archives. Each mobile job checks out its pinned source, applies the patches under `mobile/`, compiles the app and runs the port's package audit. The release includes the two apps, their build information and a shared `SHA256SUMS` file. [Launcher compile](https://github.com/mxsynry/cracked-horizon/actions/workflows/launcher-compile.yml)
 
+## Build just the mobile apps
+
+Open [Horizon mobile build](https://github.com/mxsynry/cracked-horizon/actions/workflows/mobile-build.yml), select **Run workflow** on `main`, and choose `both`, `android` or `ios`. Each successful job uploads its own artifact to the run summary. Unzip `Horizon-Mobile-Android-arm64` for the APK or `Horizon-Mobile-iOS` for the unsigned IPA. This workflow runs independently of the desktop jobs and leaves releases unchanged.
+
+Set the repository variable `HORIZON_MSA_CLIENT_ID` to configure Microsoft sign-in for the iOS launcher. The IPA builds with sign-in unconfigured when the variable is empty.
+
 ## Source revisions
 
-The desktop merge incorporates 90 upstream commits through `35b7fc87`. The table compares the reviewed mobile branches to that same upstream commit using GitHub's comparison API. A dash means GitHub could not compare the two histories. [Horizon upstream](https://github.com/horizon-rust/horizon/commit/35b7fc87da9f7b794d714b1be8f3a265620a6199)
+The table compares the reviewed mobile branches to the upstream revision used during the mobile review, `35b7fc87`, using GitHub's comparison API. A dash means GitHub could not compare the two histories. [Horizon upstream](https://github.com/horizon-rust/horizon/commit/35b7fc87da9f7b794d714b1be8f3a265620a6199)
 
 | Project | Ahead | Behind | Integration |
 | --- | ---: | ---: | --- |
