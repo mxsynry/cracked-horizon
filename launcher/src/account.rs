@@ -2075,8 +2075,31 @@ impl Accounts {
     pub fn look_env(&self) -> Vec<(&'static str, String)> {
         let name = match self.player() {
             Player::Offline(name) => name,
-            Player::Microsoft(_) if self.selected().is_some_and(Account::is_local_microsoft) => {
-                self.selected().unwrap().name.clone()
+            Player::Microsoft(_) => {
+                let Some(account) = self.selected() else {
+                    return Vec::new();
+                };
+                if !account.is_local_microsoft() {
+                    // The game's normal session skin wins. Use the launcher's cached public PNG
+                    // if the game cannot reach the session server or this account plays offline.
+                    return account
+                        .skin
+                        .as_ref()
+                        .and_then(|(url, model)| {
+                            let path = crate::heads::cached_skin_file(
+                                url,
+                                &crate::backend::data_dir().join("profile-heads"),
+                            );
+                            path.is_file().then(|| {
+                                vec![
+                                    (crate::skins::SKIN_ENV, path.to_string_lossy().into_owned()),
+                                    (crate::skins::MODEL_ENV, model.clone()),
+                                ]
+                            })
+                        })
+                        .unwrap_or_default();
+                }
+                account.name.clone()
             }
             Player::GameName => match game_offline_name() {
                 Ok(name) => name,
@@ -2085,9 +2108,16 @@ impl Accounts {
                     return Vec::new();
                 }
             },
-            _ => return Vec::new(),
         };
-        crate::skins::env(&crate::skins::dir(), &name, &self.look(&name))
+        let mut env = crate::skins::env(&crate::skins::dir(), &name, &self.look(&name));
+        let outfit = crate::wardrobe::local_outfit_dir(&name);
+        if outfit.is_dir() {
+            env.push((
+                horizon_cosmetics::local::OUTFIT_ENV,
+                outfit.to_string_lossy().into_owned(),
+            ));
+        }
+        env
     }
 
     /// The game's `--name` for this run. A valid session replaces this with its profile name;

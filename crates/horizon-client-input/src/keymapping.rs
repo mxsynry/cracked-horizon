@@ -189,8 +189,13 @@ impl ToggleKeys {
     }
     /// `KeyboardHandler.keyPress` for a key bound to `slot`: a release sets
     /// the mapping up (`KeyMapping.set(key, false)`); a press or a repeat
-    /// with no screen open sets it down and clicks it.
+    /// with no screen open sets it down and clicks it. Toggle Sprint changes
+    /// only on a fresh press, so holding the key can arm the next forward step.
     pub fn key(&mut self, slot: usize, action: KeyAction, screen_open: bool, needs_toggle: bool) {
+        if slot == SPRINT && needs_toggle && action == KeyAction::Repeat && !screen_open {
+            self.0[slot].click();
+            return;
+        }
         self.0[slot].key(action, screen_open, needs_toggle);
     }
     /// A controller's toggle button bound to `slot` (the pad's toggle-sneak):

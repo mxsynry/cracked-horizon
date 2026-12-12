@@ -28,7 +28,17 @@ esac
 [[ "$(lipo -archs "$binary")" == "$cpu" ]] || { echo "$binary is $(lipo -archs "$binary"), not $cpu" >&2; exit 1; }
 zip=horizon-launcher-macos-$arch.zip
 dmg=$out/horizon-launcher-macos-$arch.dmg
-app=$out/Horizon.app
+bundle=Horizon.app
+offline=${HORIZON_MACOS_OFFLINE:-0}
+if [[ "$offline" == 1 ]]; then
+  bundle='Horizon Offline.app'
+  if [[ "$arch" == arm64 ]]; then
+    zip=Horizon-Offline-macOS-AppleSilicon.zip
+  else
+    zip=Horizon-Offline-macOS-Intel.zip
+  fi
+fi
+app="$out/$bundle"
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -36,6 +46,13 @@ cp "$binary" "$app/Contents/MacOS/horizon-launcher"
 chmod 755 "$app/Contents/MacOS/horizon-launcher"
 cp "$here/../icons/horizon.icns" "$app/Contents/Resources/horizon.icns"
 sed "s/@VERSION@/$version/g" "$here/Info.plist" > "$app/Contents/Info.plist"
+if [[ "$offline" == 1 ]]; then
+  plutil -replace CFBundleDisplayName -string 'Horizon Offline' "$app/Contents/Info.plist"
+  plutil -replace CFBundleName -string 'Horizon Offline' "$app/Contents/Info.plist"
+  plutil -replace CFBundleIdentifier -string dev.horizon.offline.launcher "$app/Contents/Info.plist"
+  cp "$here/../../LICENSE" "$app/Contents/Resources/"
+  cp -R "$here/../../LICENSES" "$app/Contents/Resources/"
+fi
 printf 'APPL????' > "$app/Contents/PkgInfo"
 plutil -lint "$app/Contents/Info.plist"
 
@@ -54,9 +71,14 @@ notarize=$([[ "$identity" != "-" && -n "${MACOS_NOTARY_PROFILE:-}" ]] && echo ye
 # The app first, so the zip and the .dmg both carry it stapled.
 [[ -z "$notarize" ]] || "$here/notarize.sh" "$app"
 
-rm -f "$out/$zip" "$dmg"
+rm -f "$out/$zip"
 # No resource forks or extended attributes: they would land as ._ files inside the bundle.
-(cd "$out" && ditto -c -k --norsrc --noextattr --noqtn --keepParent Horizon.app "$zip")
+(cd "$out" && ditto -c -k --norsrc --noextattr --noqtn --keepParent "$bundle" "$zip")
+if [[ "$offline" == 1 ]]; then
+  echo "Packaged $out/$zip"
+  exit 0
+fi
+rm -f "$dmg"
 
 cat > "$out/dmg.json" <<JSON
 {

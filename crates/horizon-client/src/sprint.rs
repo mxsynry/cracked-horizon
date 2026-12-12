@@ -177,6 +177,26 @@ mod tests {
         *sprinting = next;
     }
 
+    #[test]
+    fn sprint_toggled_at_rest_starts_on_the_next_forward_step() {
+        use horizon_client_input::keymapping::{KeyAction, SPRINT, ToggleKeys};
+        let mut toggles = ToggleKeys::default();
+        for action in [KeyAction::Press, KeyAction::Repeat, KeyAction::Release] {
+            toggles.key(SPRINT, action, false, true);
+        }
+        let mut state = SprintState::default();
+        let mut sprinting = false;
+        let mut keys = Keys {
+            sprint: toggles.is_down(SPRINT),
+            ..Keys::default()
+        };
+        step(&mut state, keys, &mut sprinting);
+        assert!(!sprinting);
+        keys.forward = true;
+        step(&mut state, keys, &mut sprinting);
+        assert!(sprinting);
+    }
+
     /// Vanilla sprint is a state. Releasing the sprint key, including on the
     /// jump tick, keeps it while forward is held; releasing forward stops it.
     #[test]

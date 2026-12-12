@@ -1,91 +1,45 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/title-dark.png">
-    <img src="docs/media/readme/title-light.png" alt="Horizon" width="320">
-  </picture>
-</p>
+# Horizon Offline
 
-<p align="center">
-  <b>Minecraft 26.3, rewritten from scratch in Rust.</b><br>
-  Play on existing worlds and servers.
-</p>
+An unofficial Horizon launcher with offline profiles, built in Rust. Play native Horizon or manage separate Minecraft Java Edition instances from the same launcher.
 
-<p align="center">
-  <a href="https://playhorizon.dev/download"><img src="docs/media/readme/download-button.png" alt="Download the Horizon launcher for Windows, macOS and Linux" width="400"></a><br>
-  <sub>You need your own copy of Minecraft: Java Edition.</sub>
-</p>
+[Download the launcher](https://github.com/mxsynry/cracked-horizon/releases) · [Build artifacts](https://github.com/mxsynry/cracked-horizon/actions/workflows/launcher-compile.yml) · [Horizon upstream](https://gitlab.com/horizon-rust/horizon)
 
-<p align="center">
-  <a href="https://playhorizon.dev/docs/install"><b>Install guide</b></a> ·
-  <a href="https://playhorizon.dev/docs/"><b>Docs</b></a> ·
-  <a href="https://playhorizon.dev/mods"><b>Mods</b></a> ·
-  <a href="https://discord.gg/playhorizon"><b>Discord</b></a>
-</p>
+![A Horizon world viewed from a lookout](docs/media/readme/hero-lookout.webp)
 
-<p align="center">
-  <img src="docs/media/readme/hero-lookout.webp" alt="A player's view from a wooden lookout over a village: a friend in diamond armour sneaks at the edge while a creeper flashes white behind her, another friend rides a horse between the houses below, and forest, snowy peaks and the sea run to the horizon" width="100%">
-</p>
+## Get started
 
-<p align="center">
-  <img src="docs/media/readme/signs.webp" alt="Three wooden signs: 3.5x faster start than modded Java, 38 percent more FPS than Java with Sodium, and a mod API to port your mods to Rust" width="100%">
-</p>
+Choose the archive for your system from [Releases](https://github.com/mxsynry/cracked-horizon/releases).
 
-<p align="center">
-  <sub>*Against Java Edition with Sodium, Lithium, FerriteCore and ImmediatelyFast on a Ryzen 7 9800X3D with an RTX 5080. More computers on the <a href="https://playhorizon.dev/benchmarks">benchmarks page</a>.</sub>
-</p>
+| Platform | Launcher archive |
+| --- | --- |
+| Apple Silicon | `Horizon-Offline-macOS-AppleSilicon.zip` |
+| Intel Mac | `Horizon-Offline-macOS-Intel.zip` |
+| Windows x64 | `Horizon-Offline-windows-x64.zip` |
+| Windows ARM64 | `Horizon-Offline-windows-arm64.zip` |
+| Linux x64 | `Horizon-Offline-linux-x64.tar.gz` |
 
-<h2 align="center">What you get</h2>
+1. Extract the archive and open **Horizon Offline.app** on macOS, or run `horizon-launcher` on Linux and `horizon-launcher.exe` on Windows.
+2. Choose an offline name in **Settings → Account**, or sign in with Microsoft.
+3. Install a Horizon build from **Versions**. **Prepare & Play** uses the pinned Minecraft Java Edition files from your installation and rebuilds outdated prepared resources. You can also create a separate Java Edition instance.
 
-- **Vanilla Minecraft:** survival, creative and hardcore in every dimension, with the same terrain, mobs, villagers and redstone. Your saves open as they are.
-- **Multiplayer:** play on vanilla and Horizon servers or over LAN, or share your world with friends by invite code. You can [host a server](https://playhorizon.dev/docs/hosting) too.
-- **Mods:** Horizon's own mod system, with mods like zoom and a minimap, and shader packs. Browse the [catalogue](https://playhorizon.dev/mods) or [make a mod](https://playhorizon.dev/docs/make-a-mod).
-- **Beyond vanilla:** terrain up to 1,024 chunks away, HDR, controller support, graphics presets and dynamic lights.
-- **Dedicated server:** Server software for high performance, low memory usage, and near instant startup. See [the server benchmark](docs/performance/server-vs-vanilla.md).
+The launcher and game archives contain Horizon code. Preparing a game needs a compatible copy of the Minecraft files.
 
-<h2 align="center">What you need</h2>
+## Offline skins, cosmetics, and servers
 
-- **Your own copy of Minecraft: Java Edition.** Horizon ships no Minecraft files. It builds them from the game you bought, so install version 26.3 and start it once.
-- **Windows, macOS or Linux:** Windows on x64 or ARM64, macOS 12 or later, Linux on x86-64.
+- Open the pencil button beside your offline profile. Pick Minecraft, Ely.by, or TLauncher and enter the username that has the desired public skin. Your local name stays the same. Imported PNGs are saved for offline use. The panel also links to Ely.by's editor and SKlauncher's skin tools.
+- Import your own cosmetic JSON files in **Wardrobe → Import local cosmetics**. The preview and the rebuilt Horizon game use the outfit for that offline player. Reimport a slot to change the item. Use **Open local cosmetics folder** to remove an item. Public Shop previews are available to every profile.
+- In **Servers**, turn on **Allow offline players**. Keep the whitelist enabled for a private server. Players joining servers with account checks enabled need a valid Minecraft session.
 
-<h2 align="center">Made by the Horizon Team</h2>
+## Build from source
 
-<table align="center">
-  <tr>
-    <td align="center" width="140"><a href="https://github.com/kacpherek"><img src="https://github.com/kacpherek.png?size=160" width="80" alt="Kacper"><br><b>Kacper</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/Online5277"><img src="https://github.com/Online5277.png?size=160" width="80" alt="Cosmic"><br><b>Cosmic</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/levzzz5154"><img src="https://github.com/levzzz5154.png?size=160" width="80" alt="levzzz"><br><b>levzzz</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/rdbtCVS"><img src="https://github.com/rdbtCVS.png?size=160" width="80" alt="rdbt"><br><b>rdbt</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/dezer-x"><img src="https://github.com/dezer-x.png?size=160" width="80" alt="Anthony S"><br><b>Anthony S</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/NikitaMGrimm"><img src="https://github.com/NikitaMGrimm.png?size=160" width="80" alt="Nikita"><br><b>Nikita</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/ludovic111"><img src="https://github.com/ludovic111.png?size=160" width="80" alt="Ludovic Marie"><br><b>Ludovic Marie</b></a><br><sub>Founder</sub></td>
-  </tr>
-</table>
+Run `cargo build --release --locked --manifest-path launcher/Cargo.toml` to build the launcher. Install the [platform prerequisites](CONTRIBUTING.md#build-it) first. The [launcher compile workflow](https://github.com/mxsynry/cracked-horizon/actions/workflows/launcher-compile.yml) tests and archives all five platforms. Run it manually on `main` with **Create a draft GitHub release** enabled to collect the archives, checksums, and release notes.
 
-<p align="center">
-  <sub>and everyone who has contributed</sub><br><br>
-  <a href="https://github.com/horizon-rust/horizon/graphs/contributors"><img src="https://contrib.rocks/image?repo=horizon-rust/horizon&max=72&columns=12" alt="Everyone who has contributed to Horizon"></a>
-</p>
+The [Horizon game build workflow](https://github.com/mxsynry/cracked-horizon/actions/workflows/offline-game-build.yml) builds the game itself for a selected platform. Install the current official Nightly in Versions first, then import this workflow's game archive using **Import a game build** in Versions. The import uses that Nightly's preparer and installs the rebuilt game as its own version. Use the game archive from your own build or a source you trust.
 
-<p align="center">
-  <a href="https://blacksmith.sh"><img src="docs/media/readme/blacksmith.png" alt="CI powered by Blacksmith" width="280"></a>
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://coderabbit.link/horizon">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/coderabbit-dark.png">
-      <source media="(prefers-color-scheme: light)" srcset="docs/media/readme/coderabbit-light.png">
-      <img src="docs/media/readme/coderabbit-light.png" alt="Code reviews by CodeRabbit" width="220">
-    </picture>
-  </a>
-</p>
+[Launcher commands](docs/launcher-commands.md) · [Server hosting](docs/hosting.md) · [Cosmetic JSON format](docs/cosmetics.md) · [Developer docs](docs/README.md)
 
-<p align="center">
-  <a href="docs/native-client.md#run-from-a-checkout"><b>Build guide</b></a> ·
-  <a href="docs/README.md"><b>Developer docs</b></a> ·
-  <a href="CONTRIBUTING.md"><b>Contributing</b></a> ·
-  <a href="GOVERNANCE.md"><b>Governance</b></a> ·
-  <a href="https://opencollective.com/horizonrust"><b>Sponsor</b></a>
-</p>
+## Credits and license
 
-<sub>Horizon is released under the [GNU LGPL, version 3 or later](LICENSE), for the project's original work. Code merged before the move from MIT stays available under the [MIT licence](LICENSES/MIT.txt). Dependencies keep their own licences, see the [notices](THIRD_PARTY_NOTICES.md). Founded by [Ludovic Marie](https://lu4ovic.com) and built by the Horizon Team and [its contributors](https://github.com/horizon-rust/horizon/graphs/contributors). You can support it on [Open Collective](https://opencollective.com/horizonrust) (fiscally hosted by [Open Source Collective](https://opencollective.com/opensource)), where every income and expense is public.</sub>
+Based on Horizon by Ludovic Marie, the Horizon Team, and its contributors. This fork draws inspiration from FreeSM, Horizon Offline Launcher, Elyhorizon, Horizon Atlas, and HorizonX.
 
-<sub>NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT. Minecraft is a trademark of Mojang Synergies AB; its code and assets belong to Mojang and Microsoft under the [Minecraft EULA](https://www.minecraft.net/en-us/eula).</sub>
+Horizon is licensed under the [GNU LGPL v3 or later](LICENSE). Earlier MIT code and dependency notices are preserved in [LICENSES](LICENSES) and [Third Party Notices](THIRD_PARTY_NOTICES.md). This project is unaffiliated with Mojang and Microsoft.

@@ -1,8 +1,9 @@
 //! Settings > Account's local skin panel (`horizon_launcher::skins`): the front of the skin and
-//! cape, chosen from local PNGs or imported from Ely.by, and the model.
+//! cape, chosen from local PNGs or a public skin profile, and the model.
 use super::*;
+use crate::servers_page::Field;
 use gpui::RenderImage;
-use horizon_launcher::skins::{self, Model};
+use horizon_launcher::skins::{self, Model, Provider};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -17,7 +18,8 @@ pub(super) struct SkinPanel {
     seen: Option<(f32, Preview, Preview)>,
     /// What the last choice did, or why not.
     note: Option<Result<String, String>>,
-    busy: bool,
+    provider: Provider,
+    lookup: Option<u64>,
 }
 
 /// Points per skin texel in the preview.
@@ -27,10 +29,13 @@ impl Launcher {
     pub(super) fn open_skin(&mut self, name: String) {
         self.skin = match self.skin.take() {
             Some(p) if p.name == name => None,
-            _ => Some(SkinPanel {
-                name,
-                ..SkinPanel::default()
-            }),
+            _ => {
+                self.servers.text(Field::SkinUsername).set(name.clone());
+                Some(SkinPanel {
+                    name,
+                    ..SkinPanel::default()
+                })
+            }
         };
     }
 
@@ -51,10 +56,14 @@ impl Launcher {
         if let Some(p) = &mut self.skin {
             p.seen = None;
         }
+        self.load_profile_heads();
         Ok(())
     }
 
     fn choose_look_file(&mut self, cape: bool, cx: &mut Context<Self>) {
+        let Some(name) = self.skin.as_ref().map(|panel| panel.name.clone()) else {
+            return;
+        };
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -69,8 +78,10 @@ impl Launcher {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                this.take_look_file(path, cape);
-                cx.notify();
+                if this.skin.as_ref().is_some_and(|panel| panel.name == name) {
+                    this.take_look_file(path, cape);
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -100,21 +111,33 @@ impl Launcher {
     }
 
     /// Fetches an optional look off the UI thread; a deleted player never receives the result.
-    fn find_ely_skin(&mut self, cx: &mut Context<Self>) {
-        let Some(panel) = self.skin.as_mut().filter(|panel| !panel.busy) else {
+    pub(super) fn find_skin(&mut self, cx: &mut Context<Self>) {
+        static LOOKUPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let Some(panel) = self.skin.as_mut().filter(|panel| panel.lookup.is_none()) else {
             return;
         };
         let name = panel.name.clone();
-        panel.busy = true;
+        let provider = panel.provider;
+        let lookup = LOOKUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let username = self.servers.value(Field::SkinUsername).trim().to_owned();
+        let username = if username.is_empty() {
+            name.clone()
+        } else {
+            username
+        };
+        panel.lookup = Some(lookup);
         panel.note = None;
-        let task_name = name.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { skins::fetch_ely(&task_name) });
+            .spawn(async move { skins::fetch(provider, &username) });
         cx.spawn(async move |this, cx| {
             let fetched = task.await;
             let _ = this.update(cx, |this, cx| {
-                if this.skin.as_ref().is_none_or(|panel| panel.name != name) {
+                if this
+                    .skin
+                    .as_ref()
+                    .is_none_or(|panel| panel.lookup != Some(lookup))
+                {
                     return;
                 }
                 let done = fetched.and_then(|remote| {
@@ -125,10 +148,13 @@ impl Launcher {
                     let look =
                         skins::keep_remote(&skins::dir(), &name, &remote, &accounts.look(&name))?;
                     this.save_look(|saved| *saved = look)?;
-                    Ok(trf("Imported {name}'s Ely.by look.", &[("name", &name)]))
+                    Ok(trf(
+                        "Imported a {provider} skin for {name}.",
+                        &[("provider", provider.name()), ("name", &name)],
+                    ))
                 });
                 if let Some(panel) = &mut this.skin {
-                    panel.busy = false;
+                    panel.lookup = None;
                     panel.note = Some(done);
                     panel.seen = None;
                 }
@@ -233,25 +259,65 @@ impl Launcher {
         if look.skin {
             skin_buttons = skin_buttons.child(drop("skin-remove", "Default skin", false, cx));
         }
-        let busy = self.skin.as_ref().is_some_and(|p| p.busy);
+        let provider = self.skin.as_ref()?.provider;
+        let busy = self.skin.as_ref().is_some_and(|p| p.lookup.is_some());
+        let weak = cx.entity().downgrade();
+        let providers = segments(
+            "skin-provider",
+            &[
+                (Provider::Ely, "Ely.by"),
+                (Provider::Minecraft, "Minecraft"),
+                (Provider::TLauncher, "TLauncher"),
+            ],
+            provider,
+            &t,
+            move |provider, _, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if let Some(panel) = this.skin.as_mut().filter(|p| p.lookup.is_none()) {
+                        panel.provider = provider;
+                        panel.note = None;
+                    }
+                    cx.notify();
+                });
+            },
+        );
         let find = button(
-            "skin-ely",
+            "skin-find",
             if busy {
                 "Looking up…"
             } else {
-                "Find on Ely.by"
+                match provider {
+                    Provider::Ely => "Find on Ely.by",
+                    Provider::Minecraft => "Find on Minecraft",
+                    Provider::TLauncher => "Find on TLauncher",
+                }
             },
             Kind::Secondary,
             &t,
         );
-        skin_buttons = skin_buttons.child(if busy {
+        let find = if busy {
             disabled(find)
         } else {
             find.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.find_ely_skin(cx);
+                this.find_skin(cx);
                 cx.notify();
             }))
-        });
+        };
+        let username = self.field(Field::SkinUsername, tr("Skin username"), 170., cx);
+        let manage = |id, label, url: &'static str| {
+            button(id, label, Kind::Ghost, &t).on_click(move |_, _, cx| cx.open_url(url))
+        };
+        skin_buttons = skin_buttons
+            .child(manage(
+                "skin-manage-ely",
+                "Customize on Ely.by",
+                horizon_addresses::ELY_SKIN_EDITOR,
+            ))
+            .child(manage(
+                "skin-manage-sk",
+                "SKlauncher skins",
+                horizon_addresses::SKLAUNCHER_SKINS,
+            ));
         let mut cape_buttons = div().flex().flex_wrap().gap(px(6.)).child(pick(
             "cape-choose",
             "Choose a cape…",
@@ -288,6 +354,8 @@ impl Launcher {
                                     caps(trf("{name}'s skin", &[("name", &name)]))
                                         .text_color(t.muted),
                                 )
+                                .child(providers)
+                                .child(div().flex().flex_wrap().items_center().gap(px(6.)).child(username).child(find))
                                 .child(skin_buttons)
                                 .child(model)
                                 .child(cape_buttons)
@@ -304,7 +372,7 @@ impl Launcher {
                         .text_color(t.muted)
                         .line_height(px(16.))
                         .child(tr(
-                            "Choose local PNGs or import a skin and cape from Ely.by. Horizon keeps them on this computer for offline play.",
+                            "Import a public skin by username or choose a downloaded PNG. Your offline name stays the same.",
                         )),
                 ),
         )

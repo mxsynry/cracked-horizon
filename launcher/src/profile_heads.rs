@@ -34,21 +34,27 @@ impl Heads {
     /// [`offline_key`]); forgets the others.
     pub fn request(
         &mut self,
-        accounts: &[account::Account],
+        accounts: &Accounts,
         offline: &[String],
         resources: PathBuf,
         tx: &Sender<Msg>,
     ) {
         let keys: Vec<String> = offline.iter().map(|n| offline_key(n)).collect();
-        self.0
-            .retain(|uuid, _| accounts.iter().any(|a| &a.uuid == uuid) || keys.contains(uuid));
+        self.0.retain(|uuid, _| {
+            accounts.accounts.iter().any(|a| &a.uuid == uuid) || keys.contains(uuid)
+        });
         for (name, key) in offline.iter().zip(keys) {
             // The name's own skin, by when it was last changed, so a new one is read again.
-            let file = horizon_launcher::skins::files(&horizon_launcher::skins::dir(), name).0;
-            let url = std::fs::metadata(&file)
-                .and_then(|m| m.modified())
-                .ok()
-                .map(|t| format!("{t:?}"));
+            let file = accounts
+                .look(name)
+                .skin
+                .then(|| horizon_launcher::skins::files(&horizon_launcher::skins::dir(), name).0);
+            let url = file
+                .as_ref()
+                .and_then(|file| std::fs::metadata(file).ok())
+                .and_then(|m| m.modified().ok())
+                .map(|t| format!("{t:?}"))
+                .or_else(|| Some(resources.to_string_lossy().into_owned()));
             if self
                 .0
                 .get(&key)
@@ -69,14 +75,14 @@ impl Heads {
             );
             let (resources, tx) = (resources.clone(), tx.clone());
             std::thread::spawn(move || {
-                let face = std::fs::read(&file)
-                    .ok()
+                let face = file
+                    .and_then(|file| std::fs::read(file).ok())
                     .and_then(|png| horizon_launcher::heads::face(&png))
                     .or_else(|| horizon_launcher::heads::default_face(&resources, &key));
                 let _ = tx.send(Msg::AccountHead(key, url, face, false));
             });
         }
-        for account in accounts {
+        for account in accounts.accounts.iter().filter(|a| !a.is_local_microsoft()) {
             let url = account.skin.as_ref().map(|s| s.0.clone());
             if self.0.get(&account.uuid).is_some_and(|h| {
                 h.url == url

@@ -125,7 +125,14 @@ impl Game<'_> {
     pub(in crate::game) fn owned_emotes(&mut self) -> &[Arc<Item>] {
         if !self.cosmetics.emotes.local_read {
             self.cosmetics.emotes.local_read = true;
-            if let Some(dir) = std::env::var_os("HORIZON_COSMETICS_LOCAL") {
+            if let Some(dir) = std::env::var_os(horizon_cosmetics::local::OUTFIT_ENV) {
+                self.cosmetics.emotes.owned =
+                    horizon_cosmetics::local::outfit(std::path::Path::new(&dir))
+                        .iter()
+                        .filter(|item| item.slot == Slot::Emote)
+                        .cloned()
+                        .collect();
+            } else if let Some(dir) = std::env::var_os("HORIZON_COSMETICS_LOCAL") {
                 self.cosmetics.emotes.owned = read_folder(std::path::Path::new(&dir));
             }
         }

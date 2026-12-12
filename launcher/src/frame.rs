@@ -1009,11 +1009,8 @@ impl Launcher {
         let strip = self.nav_strip.render(tabs, &t, performance, window);
 
         let (name, how) = self.who_plays();
-        let face = self.accounts.selected().map(|a| a.uuid.clone());
+        let face = self.player_head_key(&self.accounts.player(), &name);
         let open = self.account_menu;
-        // Signed out, the chip is only the face: the Sign in with Microsoft button beside it
-        // says it once, and the page tabs keep their room.
-        let signed_in = face.is_some() && !tight;
         let chip =
             div()
                 .id("account")
@@ -1030,16 +1027,23 @@ impl Launcher {
                 .when(!open, |d| d.hover(|s| s.bg(white(0.09))))
                 .cursor_pointer()
                 .child(
-                    div().size(px(26.)).rounded(px(7.)).overflow_hidden().child(
-                        self.profile_heads
-                            .draw(face.as_deref(), 26., self.scale, &t),
-                    ),
+                    div()
+                        .size(px(26.))
+                        .rounded(px(7.))
+                        .overflow_hidden()
+                        .child(self.profile_heads.draw(Some(&face), 26., self.scale, &t)),
                 )
-                .children(signed_in.then(|| {
+                .child({
                     div()
                         .flex()
                         .flex_col()
-                        .max_w(px(if compact { 100. } else { 150. }))
+                        .max_w(px(if tight {
+                            78.
+                        } else if compact {
+                            100.
+                        } else {
+                            150.
+                        }))
                         .child(
                             ui::text(14., FontWeight::SEMIBOLD, ink::FULL)
                                 .line_height(px(17.))
@@ -1051,7 +1055,7 @@ impl Launcher {
                                 .line_height(px(15.))
                                 .child(how)
                         }))
-                }))
+                })
                 .child(
                     ui::icon("arrow-down-01", 16., white(ink::FAINT))
                         .ml(px(4.))
@@ -1209,6 +1213,7 @@ impl Launcher {
             }));
         for (i, (who, name, how)) in self.players().into_iter().enumerate() {
             let chosen = who == now;
+            let head = self.player_head_key(&who, &name);
             let id = SharedString::from(format!("account-pick-{i}"));
             menu = menu.child(keyboard(
                 track_hover(
@@ -1229,15 +1234,7 @@ impl Launcher {
                                 .size(px(30.))
                                 .rounded(px(8.))
                                 .overflow_hidden()
-                                .child(self.profile_heads.draw(
-                                    match &who {
-                                        account::Player::Microsoft(uuid) => Some(uuid.as_str()),
-                                        _ => None,
-                                    },
-                                    30.,
-                                    self.scale,
-                                    &t,
-                                )),
+                                .child(self.profile_heads.draw(Some(&head), 30., self.scale, &t)),
                         )
                         .child(
                             div()

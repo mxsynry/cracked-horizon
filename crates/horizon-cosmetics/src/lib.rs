@@ -16,6 +16,7 @@ mod fetch;
 pub mod follow;
 mod fx;
 mod item;
+pub mod local;
 pub mod mark;
 mod pose;
 pub mod prefs;

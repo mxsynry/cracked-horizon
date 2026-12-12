@@ -26,22 +26,9 @@ impl Launcher {
                 ),
             );
         }
-        // A signed-in account shows its face (its skin, else its UUID's default).
         let (name, how) = self.who_plays();
-        let face = self.accounts.selected().map(|a| a.uuid.clone());
-        let picture = match face {
-            Some(uuid) => (self.profile_heads)
-                .draw(Some(&uuid), 28., self.scale, &t)
-                .into_any_element(),
-            None => div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(28.))
-                .bg(plate::alpha(n.card_hi, n.card_hi_alpha))
-                .child(blocks::icon("user", 16., shell::c(n.muted)))
-                .into_any_element(),
-        };
+        let face = self.player_head_key(&self.accounts.player(), &name);
+        let picture = self.profile_heads.draw(Some(&face), 28., self.scale, &t);
         let account = shell::chip("account", &t)
             .max_w(px(200.))
             .child(div().relative().child(picture))

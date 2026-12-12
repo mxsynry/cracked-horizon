@@ -39,7 +39,7 @@ impl Launcher {
     fn glass_who_plays(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let now = self.accounts.player();
-        let (uuid, name, status) = match &now {
+        let (name, status) = match &now {
             Player::Microsoft(uuid) => {
                 let account = self.accounts.accounts.iter().find(|a| &a.uuid == uuid);
                 let online = account
@@ -47,7 +47,6 @@ impl Launcher {
                     .and_then(|account| self.auth_status.get(&account.uuid))
                     .is_some_and(|status| status.state == account::session::State::Ready);
                 (
-                    Some(uuid.clone()),
                     account.map(|a| a.name.clone()).unwrap_or_default(),
                     if online {
                         (Tone::Live, tr("Microsoft account · online servers too"))
@@ -57,25 +56,21 @@ impl Launcher {
                 )
             }
             Player::Offline(name) => (
-                None,
                 name.clone(),
                 (Tone::Off, tr("Offline · single player and LAN worlds")),
             ),
             Player::GameName => (
-                None,
                 self.offline_name.clone().unwrap_or_else(|| "Player".into()),
                 (Tone::Off, tr("Offline · single player and LAN worlds")),
             ),
         };
+        let key = self.player_head_key(&now, &name);
         let head = div()
             .flex_none()
             .size(px(56.))
             .rounded(px(14.))
             .overflow_hidden()
-            .child(
-                self.profile_heads
-                    .draw(uuid.as_deref(), 56., self.scale, &t),
-            );
+            .child(self.profile_heads.draw(Some(&key), 56., self.scale, &t));
         let header = div().flex().items_center().gap(px(16.)).child(head).child(
             div()
                 .flex()
@@ -256,7 +251,12 @@ impl Launcher {
                     .size(px(30.))
                     .rounded(px(8.))
                     .overflow_hidden()
-                    .child(self.profile_heads.draw(None, 30., self.scale, &t)),
+                    .child(self.profile_heads.draw(
+                        Some(&crate::profile_heads::offline_key(&name)),
+                        30.,
+                        self.scale,
+                        &t,
+                    )),
             )
             .child(ui::text(14., FontWeight::MEDIUM, ink::FULL).child(name))
             .when(plays, |d| {

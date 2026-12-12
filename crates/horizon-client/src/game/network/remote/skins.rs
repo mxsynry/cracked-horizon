@@ -243,24 +243,27 @@ impl Game<'_> {
                 resolved.push((uuid, skin));
             }
         }
-        // An offline name's skin from the launcher, where neither the server
-        // nor an account gives the local player one.
+        // A chosen local skin takes priority on this client. A signed-in player's
+        // cached PNG is a fallback while the profile's own texture downloads.
+        let offline = horizon_client::auth::current().is_none();
         if !replay
-            && !resolved.iter().any(|(u, _)| *u == local)
+            && (offline || !resolved.iter().any(|(u, _)| *u == local))
             && let Some((rgba, is_slim)) = horizon_client::skins::offline_skin()
         {
             const OFFLINE: &str = "horizon/offline_skin";
             if !self.skin_slots.contains(OFFLINE) || !self.gui.atlas.sprites.contains_key(OFFLINE) {
                 self.store_skin(OFFLINE.into(), rgba.clone());
             }
+            slim.remove(&local);
             if *is_slim {
                 slim.insert(local);
             }
+            resolved.retain(|(uuid, _)| *uuid != local);
             resolved.push((local, OFFLINE.into()));
         }
         // An offline name's cape from the launcher, where the profile has none.
         if !replay
-            && !capes.contains_key(&local)
+            && (offline || !capes.contains_key(&local))
             && let Some(rgba) = horizon_client::skins::offline_cape()
         {
             const OFFLINE: &str = "capes/offline";

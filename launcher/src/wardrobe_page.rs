@@ -69,6 +69,7 @@ pub(super) struct Wardrobe {
     /// Changes made while a background request is using an older copy of the outfit.
     deferred: Vec<Change>,
     items: HashMap<String, Arc<Item>>,
+    local_items: horizon_cosmetics::Worn,
     session: Option<Arc<Session>>,
     /// The skin and whether its arms are slim.
     skin: Option<(Arc<Texture>, bool)>,
@@ -338,16 +339,40 @@ fn plain_skin() -> Arc<Texture> {
     PLAIN.clone()
 }
 
-/// A 64×64 skin's PNG as the preview takes it.
+/// The preview uses a 64×64 texture. Legacy PNGs mirror their right limbs into the left slots.
 fn skin_texture(png: &[u8]) -> Option<Arc<Texture>> {
-    let image = image::load_from_memory(png).ok()?.to_rgba8();
-    (image.dimensions() == (64, 64)).then(|| {
-        Arc::new(Texture {
-            width: 64,
-            height: 64,
-            rgba: image.into_raw(),
-        })
-    })
+    let skin = horizon_launcher::skins::read_skin(png).ok()?;
+    let image = if skin.height() == 64 {
+        skin
+    } else {
+        use image::GenericImage;
+        let mut image = image::RgbaImage::new(64, 64);
+        image.copy_from(&skin, 0, 0).ok()?;
+        for limb in [0, 40] {
+            let target = if limb == 0 { 16 } else { 32 };
+            for (source_x, source_y, target_x, target_y, height) in [
+                (4, 16, 4, 48, 4),
+                (8, 16, 8, 48, 4),
+                (0, 20, 8, 52, 12),
+                (4, 20, 4, 52, 12),
+                (8, 20, 0, 52, 12),
+                (12, 20, 12, 52, 12),
+            ] {
+                for y in 0..height {
+                    for x in 0..4 {
+                        let pixel = skin.get_pixel(limb + source_x + 3 - x, source_y + y);
+                        image.put_pixel(target + target_x + x, target_y + y, *pixel);
+                    }
+                }
+            }
+        }
+        image
+    };
+    Some(Arc::new(Texture {
+        width: 64,
+        height: 64,
+        rgba: image.into_raw(),
+    }))
 }
 
 /// What the view shows: each slot's item, the hovered card's choice in its own slot.
@@ -549,6 +574,13 @@ impl Launcher {
             saved: saved.clone(),
             deferred: Vec::new(),
             items: keep.map(|w| w.items).unwrap_or_default(),
+            local_items: if authenticated {
+                Default::default()
+            } else {
+                horizon_cosmetics::local::outfit(&horizon_launcher::wardrobe::local_outfit_dir(
+                    &account.name,
+                ))
+            },
             session: session.clone(),
             skin: own_skin.clone().or_else(|| skin(&account, &resources)),
             status: Status::Loading,
@@ -968,6 +1000,7 @@ impl Launcher {
                 .into_iter()
                 .map(|i| (i.id.clone(), Arc::new(i)))
                 .collect(),
+            local_items: Default::default(),
             session: (state != "empty")
                 .then(|| Arc::new(Session::preview(&account.uuid, &account.name))),
             // `HORIZON_COSMETICS_SKIN=<png>`: a skin to wear.
@@ -1003,16 +1036,22 @@ impl Launcher {
             .get_or_insert_with(|| cx.new(|_| Viewer::new()))
             .clone();
         let (skin, slim) = w.skin.clone().unwrap_or_else(|| (plain_skin(), false));
-        let outfit = Outfit {
-            skin,
-            slim,
-            items: worn_ids(&me.equipped, w.hover.as_ref())
-                .iter()
-                .filter_map(|id| w.items.get(id))
-                .filter(|i| i.slot != Slot::NameTag)
-                .cloned()
-                .collect(),
-        };
+        let mut items: Vec<_> = worn_ids(&me.equipped, w.hover.as_ref())
+            .iter()
+            .filter_map(|id| w.items.get(id))
+            .filter(|item| item.slot != Slot::NameTag)
+            .cloned()
+            .collect();
+        for item in w
+            .local_items
+            .iter()
+            .filter(|item| !matches!(item.slot, Slot::NameTag | Slot::Emote))
+        {
+            if !items.iter().any(|worn| worn.slot == item.slot) {
+                items.push(item.clone());
+            }
+        }
+        let outfit = Outfit { skin, slim, items };
         if w.shown.as_ref() != Some(&outfit) {
             w.shown = Some(outfit.clone());
             let motion = crate::sky::motion() != crate::sky::Motion::Still;
@@ -1027,6 +1066,60 @@ impl Launcher {
         let t = &item.texture;
         let texels: Vec<[u8; 4]> = t.rgba.as_chunks::<4>().0.to_vec();
         art::bake(&texels, t.width as usize, t.height as usize, 2., scale)
+    }
+
+    fn choose_local_cosmetics(&mut self, cx: &mut Context<Self>) {
+        let Some(account) = self
+            .wardrobe_account()
+            .filter(|_| !self.wardrobe_can_sync())
+        else {
+            return;
+        };
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(tr("Import cosmetic JSON files").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let uuid = account.uuid;
+            let (items, errors) = cx
+                .background_executor()
+                .spawn(async move {
+                    let errors: Vec<_> = paths
+                        .iter()
+                        .filter_map(|path| {
+                            horizon_launcher::wardrobe::import_local_cosmetic(&account.name, path)
+                                .err()
+                                .map(|error| format!("{}: {error}", path.display()))
+                        })
+                        .collect();
+                    let items = horizon_cosmetics::local::outfit(
+                        &horizon_launcher::wardrobe::local_outfit_dir(&account.name),
+                    );
+                    (items, errors)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(w) = this.wardrobe.as_mut().filter(|w| w.uuid == uuid) {
+                    w.local_items = items;
+                    w.toast = Some((
+                        if errors.is_empty() {
+                            tr("Local cosmetics saved. They appear next time you launch Horizon.")
+                                .into()
+                        } else {
+                            errors.join("\n")
+                        },
+                        Instant::now(),
+                    ));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn wardrobe_page(&mut self, cx: &mut Context<Self>) -> Div {
@@ -1087,7 +1180,42 @@ impl Launcher {
                 "The local player name is unavailable. Choose an offline name in Settings and try again.",
             )));
         };
-        let page = page.children(self.wardrobe_banner(w, cx));
+        let page =
+            page.children(self.wardrobe_banner(w, cx))
+                .when(!self.wardrobe_can_sync(), |page| {
+                    let import = button(
+                        "wardrobe-import-local",
+                        "Import local cosmetics…",
+                        Kind::Secondary,
+                        &t,
+                    )
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.choose_local_cosmetics(cx)),
+                    );
+                    let folder = button(
+                        "wardrobe-local-folder",
+                        "Open local cosmetics folder",
+                        Kind::Ghost,
+                        &t,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(account) = this.wardrobe_account() {
+                            let dir = horizon_launcher::wardrobe::local_outfit_dir(&account.name);
+                            if std::fs::create_dir_all(&dir).is_ok() {
+                                cx.open_with_system(&dir);
+                            }
+                        }
+                    }));
+                    page.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(import)
+                            .child(folder),
+                    )
+                });
         let Some(me) = w.saved.me.clone() else {
             // Nothing kept yet: the first answer is on its way.
             let skeleton = |h: f32| {

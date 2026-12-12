@@ -660,12 +660,19 @@ impl Launcher {
 
     pub(crate) fn load_profile_heads(&mut self) {
         let resources = self.game_resources();
-        self.profile_heads.request(
-            &self.accounts.accounts,
-            &self.accounts.offline,
-            resources,
-            &self.tx,
+        let mut offline = self.accounts.offline.clone();
+        offline.extend(self.offline_name.iter().cloned());
+        offline.extend(
+            self.accounts
+                .accounts
+                .iter()
+                .filter(|account| account.is_local_microsoft())
+                .map(|account| account.name.clone()),
         );
+        offline.sort_unstable();
+        offline.dedup();
+        self.profile_heads
+            .request(&self.accounts, &offline, resources, &self.tx);
     }
 
     pub(crate) fn begin_auth_job(&mut self, uuid: &str) -> Option<u64> {

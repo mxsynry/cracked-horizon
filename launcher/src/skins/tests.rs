@@ -138,7 +138,7 @@ fn ely_texture_urls_are_upgraded_to_https_and_confined_to_texture_hosts() {
         },
         "CAPE": {"url": "http://textures.minecraft.net/texture/abcd0123"}
     });
-    let (skin, cape) = ely_textures(&textures).unwrap();
+    let (skin, cape) = super::textures(&textures, Provider::Ely).unwrap();
     assert_eq!(
         skin,
         Some((
@@ -157,8 +157,33 @@ fn ely_texture_urls_are_upgraded_to_https_and_confined_to_texture_hosts() {
         "https://ely.by/storage/skins/abcd.png?token=secret",
         "file:///tmp/skin.png",
     ] {
-        assert!(texture_url(url, false).is_err(), "{url}");
+        assert!(texture_url(url, Provider::Ely, false).is_err(), "{url}");
     }
+}
+
+#[test]
+fn public_skin_profiles_accept_only_the_selected_providers_textures() {
+    use base64::Engine;
+    let value = base64::engine::general_purpose::STANDARD.encode(
+        br#"{"textures":{"SKIN":{"url":"http://textures.minecraft.net/texture/ab12","metadata":{"model":"slim"}}}}"#,
+    );
+    let profile = serde_json::json!({"properties": [{"name": "textures", "value": value}]});
+    let value = minecraft_textures(&profile).unwrap().unwrap();
+    let (skin, cape) = textures(&value, Provider::Minecraft).unwrap();
+    assert_eq!(
+        skin,
+        Some((
+            "https://textures.minecraft.net/texture/ab12".into(),
+            Model::Slim
+        ))
+    );
+    assert_eq!(cape, None);
+    let url = "http://auth.tlauncher.org/skin/fileservice/skins/skin_builder.png";
+    assert_eq!(
+        texture_url(url, Provider::TLauncher, false).unwrap(),
+        "https://auth.tlauncher.org/skin/fileservice/skins/skin_builder.png"
+    );
+    assert!(texture_url(url, Provider::Minecraft, false).is_err());
 }
 
 #[test]

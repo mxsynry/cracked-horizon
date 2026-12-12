@@ -90,8 +90,12 @@ fn profile_pixels(png: &[u8]) -> Option<Vec<[u8; 4]>> {
 
 /// The whole skin PNG `profile_face` kept for `url` in `cache`, if it fetched it.
 pub fn cached_skin(url: &str, cache: &Path) -> Option<Vec<u8>> {
+    std::fs::read(cached_skin_file(url, cache)).ok()
+}
+
+pub(crate) fn cached_skin_file(url: &str, cache: &Path) -> std::path::PathBuf {
     use sha1::{Digest, Sha1};
-    std::fs::read(cache.join(format!("{:x}.png", Sha1::digest(url.as_bytes())))).ok()
+    cache.join(format!("{:x}.png", Sha1::digest(url.as_bytes())))
 }
 
 /// A signed-in profile's public skin, cached independently of its authentication tokens.
@@ -106,14 +110,23 @@ pub fn profile_face(
     let face = profile_face_with(account, cache, resources, &|url| {
         use std::io::Read;
         failed.set(true);
+        let upgraded = url
+            .strip_prefix("http://textures.minecraft.net/")
+            .map(|path| format!("https://textures.minecraft.net/{path}"));
+        let url = upgraded.as_deref().unwrap_or(url);
         let response = crate::proxy::agent(
-            ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(10)),
+            ureq::AgentBuilder::new()
+                .timeout(std::time::Duration::from_secs(10))
+                .redirects(0),
             url,
         )
         .build()
         .get(url)
         .call()
         .ok()?;
+        if response.status() != 200 {
+            return None;
+        }
         let mut bytes = Vec::new();
         response
             .into_reader()
@@ -138,7 +151,6 @@ fn session_skin(
     cache: &Path,
     fetch: &dyn Fn(&str) -> Option<Vec<u8>>,
 ) -> Option<String> {
-    use base64::Engine;
     if uuid.len() != 32 || !uuid.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
@@ -157,17 +169,9 @@ fn session_skin(
         "https://sessionserver.mojang.com/session/minecraft/profile/{uuid}"
     ))?;
     let profile: serde_json::Value = serde_json::from_slice(&body).ok()?;
-    let textures = profile["properties"]
-        .as_array()?
-        .iter()
-        .find(|p| p["name"] == "textures")?["value"]
-        .as_str()?;
-    let textures = base64::engine::general_purpose::STANDARD
-        .decode(textures)
-        .ok()?;
-    let textures: serde_json::Value = serde_json::from_slice(&textures).ok()?;
+    let textures = crate::skins::minecraft_textures(&profile).ok()??;
     // No SKIN: the profile wears its default skin; remembered as such (empty) too.
-    let url = textures["textures"]["SKIN"]["url"]
+    let url = textures["SKIN"]["url"]
         .as_str()
         .unwrap_or_default()
         .to_owned();
@@ -183,7 +187,6 @@ fn profile_face_with(
     resources: &Path,
     fetch: &dyn Fn(&str) -> Option<Vec<u8>>,
 ) -> Option<Vec<[u8; 4]>> {
-    use sha1::{Digest, Sha1};
     // An account saved without its skin (signed in before skins were kept, or its profile
     // answered without one) asks Mojang's session server, which needs no token.
     let url = account
@@ -199,7 +202,7 @@ fn profile_face_with(
         if texture
             .is_some_and(|hash| !hash.is_empty() && hash.bytes().all(|b| b.is_ascii_hexdigit()))
         {
-            let file = cache.join(format!("{:x}.png", Sha1::digest(url.as_bytes())));
+            let file = cached_skin_file(url, cache);
             if let Some(face) = std::fs::read(&file)
                 .ok()
                 .and_then(|png| profile_pixels(&png))

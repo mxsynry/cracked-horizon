@@ -15,9 +15,9 @@ pub const REPO: &str = "horizon-rust/horizon";
 
 /// Where a crash is reported.
 pub fn issues_url() -> String {
-    format!("https://github.com/{REPO}/issues")
+    "https://github.com/mxsynry/cracked-horizon/issues".into()
 }
-pub const README_URL: &str = "https://github.com/horizon-rust/horizon/blob/main/launcher/README.md";
+pub const README_URL: &str = "https://github.com/mxsynry/cracked-horizon#readme";
 /// The players' page on connecting an AI agent (the website's docs/agents.md).
 pub const AGENT_DOCS_URL: &str = "https://playhorizon.dev/docs/agents";
 /// This launcher's version: the release workflow sets `HORIZON_LAUNCHER_VERSION` from the
@@ -1526,21 +1526,20 @@ fn cached_prepared(
 /// shows): an answer stands for [`PREPARED_TTL`], so a frame does no file reads. Anything that
 /// must not act on a stale answer (starting the game or a server) calls [`check_prepared`].
 pub fn is_prepared(tag: &str) -> bool {
-    cached_prepared(
-        &PREPARED,
-        &version_dir(tag),
-        std::time::Instant::now(),
-        || prepared_at(&resources(tag)),
-    )
+    let dir = version_dir(&prepared_in(tag));
+    cached_prepared(&PREPARED, &dir, std::time::Instant::now(), || {
+        prepared_for(&dir, &resources_at(&dir))
+    })
 }
 
 /// Whether `tag` is prepared, checked on the disk now: `research-lock.json`, the manifest and
 /// every prepared table are read. The answer replaces the one [`is_prepared`] keeps.
 pub fn check_prepared(tag: &str) -> bool {
+    let dir = version_dir(&prepared_in(tag));
     checked_prepared(
         &PREPARED,
-        &version_dir(tag),
-        &resources(tag),
+        &dir,
+        &resources_at(&dir),
         std::time::Instant::now(),
     )
 }
@@ -1551,7 +1550,7 @@ fn checked_prepared(
     resources: &Path,
     now: std::time::Instant,
 ) -> bool {
-    let prepared = prepared_at(resources);
+    let prepared = prepared_for(dir, resources);
     lock_prepared(cache).put(dir, prepared, now);
     prepared
 }
@@ -1577,6 +1576,77 @@ fn prepared_at(resources: &Path) -> bool {
         path.extension() != Some(std::ffi::OsStr::new("json"))
             || fs::metadata(&path).is_ok_and(|meta| meta.len() > 0)
     })
+}
+
+const BLOCK_BEHAVIOURS: &str = "block-behaviours.json";
+const FIRST_FLUID_OUTPUT: u32 = 3;
+
+fn has_fluid_export(resources: &Path) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Behaviour {
+        fluids: Vec<String>,
+        fluid_state_definitions: std::collections::HashMap<String, serde::de::IgnoredAny>,
+    }
+    fs::File::open(resources.join(BLOCK_BEHAVIOURS))
+        .ok()
+        .and_then(|file| serde_json::from_reader::<_, Behaviour>(BufReader::new(file)).ok())
+        .is_some_and(|behaviour| {
+            !behaviour.fluids.is_empty()
+                && behaviour.fluids.len() == behaviour.fluid_state_definitions.len()
+                && behaviour
+                    .fluids
+                    .iter()
+                    .all(|id| behaviour.fluid_state_definitions.contains_key(id))
+        })
+}
+
+fn prepared_for(dir: &Path, resources: &Path) -> bool {
+    if !prepared_at(resources) {
+        return false;
+    }
+    let Some(expected) = output_version_at(dir) else {
+        return true;
+    };
+    let stamp = resources.join(prepare::STAMP);
+    if (stamp.exists() || dir.join(PREPARER_CRATE).join("src/check.rs").is_file())
+        && read_json(&stamp).and_then(|value| value["output_version"].as_u64())
+            != Some(u64::from(expected))
+    {
+        return false;
+    }
+    expected < FIRST_FLUID_OUTPUT || has_fluid_export(resources)
+}
+
+/// Older preparers can reuse a parseable table when its exporter hash matches. Remove a stale
+/// generated export under the preparation lock so the installed preparer regenerates it.
+fn repair_fluid_export(dir: &Path, log: &dyn Fn(String)) -> Result<(), String> {
+    let resources = resources_at(dir);
+    if !resources.is_dir()
+        || output_version_at(dir).is_none_or(|version| version < FIRST_FLUID_OUTPUT)
+        || has_fluid_export(&resources)
+    {
+        return Ok(());
+    }
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(resources.join(prepare::LOCK))
+        .map_err(|error| error.to_string())?;
+    lock.lock().map_err(|error| error.to_string())?;
+    if has_fluid_export(&resources) {
+        return Ok(());
+    }
+    log(crate::i18n::tr("Rebuilding outdated fluid resources…").into());
+    for file in [prepare::STAMP, BLOCK_BEHAVIOURS] {
+        let path = resources.join(file);
+        if let Err(error) = fs::remove_file(&path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("{}: {error}", path.display()));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether a version's resources hold Minecraft's sounds, which `sounds` copies from the player's own
@@ -1831,7 +1901,7 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
         let Some(manifest) = read_json(&from.join(RESOURCES_MANIFEST)) else {
             continue;
         };
-        if !resources_compatible(&source, &target, &manifest) {
+        if !resources_compatible(&source, &target, &manifest) || !prepared_for(&source, &from) {
             continue;
         }
         // Copied beside it and renamed when complete: an interrupted copy is never "prepared".
@@ -2628,6 +2698,7 @@ pub fn preparer(
         crate::downloads::run(http.download(&artifact, &mojang::CANCEL))?;
     }
 
+    repair_fluid_export(&dir, log)?;
     if let Some(binary) = binary {
         if prepare::sources_sha256(&dir.join(PREPARER_CRATE)).as_deref()
             == Some(prepare::SOURCES_SHA256)
@@ -7143,6 +7214,34 @@ mod tests {
         fs::write(dir.join(RESOURCES_MANIFEST), "").unwrap();
         assert!(!prepared_at(&dir), "an empty manifest is not prepared");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_stamped_nightly_with_old_fluid_data_is_repaired_before_play() {
+        let release = tempfile::tempdir().unwrap();
+        let dir = release.path();
+        let source = dir.join(PREPARER_CRATE).join("src");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("lib.rs"), "pub const OUTPUT_VERSION: u32 = 5;").unwrap();
+        let resources = resources_at(dir);
+        fs::create_dir_all(&resources).unwrap();
+        fs::write(resources.join(RESOURCES_MANIFEST), "{}").unwrap();
+        fs::write(resources.join(prepare::STAMP), r#"{"output_version":5}"#).unwrap();
+        let behaviours = resources.join(BLOCK_BEHAVIOURS);
+        fs::write(&behaviours, r#"{"fluids":["minecraft:water"]}"#).unwrap();
+        assert!(!prepared_for(dir, &resources));
+        repair_fluid_export(dir, &|_| {}).unwrap();
+        assert!(!behaviours.exists());
+        assert!(resources.join(RESOURCES_MANIFEST).exists());
+        fs::write(
+            &behaviours,
+            r#"{"fluids":["minecraft:water"],"fluid_state_definitions":{"minecraft:water":{}}}"#,
+        )
+        .unwrap();
+        fs::write(resources.join(prepare::STAMP), r#"{"output_version":5}"#).unwrap();
+        assert!(prepared_for(dir, &resources));
+        repair_fluid_export(dir, &|_| {}).unwrap();
+        assert!(behaviours.is_file());
     }
 
     #[test]

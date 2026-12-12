@@ -1,4 +1,4 @@
-//! Offline skins and capes: local PNGs or an optional Ely.by import for an offline player, kept
+//! Offline skins and capes: local PNGs or a public profile import for an offline player, kept
 //! in the launcher's `skins/` folder with the model (classic arms or slim). The game gets them in
 //! `HORIZON_OFFLINE_SKIN`, `HORIZON_OFFLINE_SKIN_MODEL` and `HORIZON_OFFLINE_CAPE` when that
 //! name plays, and draws them on the local player (`skins::offline_skin`, `skins::offline_cape`).
@@ -14,9 +14,26 @@ use std::time::Duration;
 pub const SKIN_ENV: &str = "HORIZON_OFFLINE_SKIN";
 pub const MODEL_ENV: &str = "HORIZON_OFFLINE_SKIN_MODEL";
 pub const CAPE_ENV: &str = "HORIZON_OFFLINE_CAPE";
-const ELY_TEXTURES: &str = "https://skinsystem.ely.by/textures/";
 const MAX_TEXTURES: u64 = 32 * 1024;
 const MAX_PNG: u64 = 2 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Provider {
+    #[default]
+    Ely,
+    Minecraft,
+    TLauncher,
+}
+
+impl Provider {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ely => "Ely.by",
+            Self::Minecraft => "Minecraft",
+            Self::TLauncher => "TLauncher",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -176,6 +193,9 @@ pub fn cape_front(cape: &image::RgbaImage) -> Vec<[u8; 4]> {
 
 /// Keeps `file` as `name`'s skin (or cape), checked first.
 pub fn keep(dir: &Path, name: &str, file: &Path, cape: bool) -> Result<(), String> {
+    if !safe_local_name(name) {
+        return Err("Choose a valid player name before saving a skin.".into());
+    }
     let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
     match cape {
         false => read_skin(&bytes).map(|_| ())?,
@@ -184,52 +204,99 @@ pub fn keep(dir: &Path, name: &str, file: &Path, cape: bool) -> Result<(), Strin
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let (skin, cape_file) = files(dir, name);
     let to = if cape { cape_file } else { skin };
-    std::fs::write(&to, bytes).map_err(|e| format!("{}: {e}", to.display()))
+    keep_bytes(&to, &bytes)
 }
 
-/// A skin and cape fetched from Ely.by, held until the player is still present and asks to keep
+/// A skin and cape fetched from a public profile, held until the player asks to keep
 /// them. The launcher never gives a remote URL to the game: it validates and keeps local PNGs.
 pub struct RemoteLook {
     skin: Option<(Vec<u8>, Model)>,
     cape: Option<Vec<u8>>,
 }
 
-/// Ely.by documents this public endpoint for both its own and proxied Minecraft textures.
-/// Only the provider's storage and Mojang's texture host may supply the PNGs it names.
-pub fn fetch_ely(name: &str) -> Result<RemoteLook, String> {
+/// A public skin lookup, with no login credentials and a fixed list of texture hosts.
+pub fn fetch(provider: Provider, name: &str) -> Result<RemoteLook, String> {
+    use horizon_addresses::{ELY_TEXTURES, TLAUNCHER_TEXTURES};
     if !crate::account::valid_offline_name(name) {
         return Err("Choose a valid player name before looking up a skin.".into());
     }
-    let url = format!("{ELY_TEXTURES}{name}");
-    let response = match agent(&url).get(&url).call() {
-        Ok(response) => response,
-        Err(ureq::Error::Status(404, _)) => {
-            return Err("Ely.by has no skin or cape for this name.".into());
+    let missing = || format!("{} has no skin or cape for {name}.", provider.name());
+    let value = match provider {
+        Provider::Ely => json_from(&format!("{ELY_TEXTURES}{name}"))?,
+        Provider::TLauncher => json_from(&format!("{TLAUNCHER_TEXTURES}{name}"))?,
+        Provider::Minecraft => {
+            let profile = json_from(&format!(
+                "https://api.mojang.com/users/profiles/minecraft/{name}"
+            ))?
+            .ok_or_else(missing)?;
+            let uuid = profile["id"]
+                .as_str()
+                .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                .ok_or("Minecraft returned an invalid profile ID.")?;
+            let profile = json_from(&format!(
+                "https://sessionserver.mojang.com/session/minecraft/profile/{uuid}"
+            ))?
+            .ok_or_else(missing)?;
+            minecraft_textures(&profile)?
         }
-        Err(error) => return Err(format!("Ely.by could not be reached: {error}")),
-    };
-    if response.status() == 204 {
-        return Err("Ely.by has no skin or cape for this name.".into());
     }
-    let json = read_limited(response, MAX_TEXTURES)?;
-    let value: Value = serde_json::from_slice(&json)
-        .map_err(|_| "Ely.by returned an unreadable texture description.")?;
-    let (skin, cape) = ely_textures(&value)?;
+    .ok_or_else(missing)?;
+    let (skin, cape) = textures(&value, provider)?;
+    if skin.is_none() && cape.is_none() {
+        return Err(missing());
+    }
     let skin = skin
         .map(|(url, model)| {
-            let bytes = fetch_png(&url)?;
+            let bytes = fetch_png(&url, provider)?;
             read_skin(&bytes)?;
             Ok::<_, String>((bytes, model))
         })
         .transpose()?;
     let cape = cape
         .map(|url| {
-            let bytes = fetch_png(&url)?;
+            let bytes = fetch_png(&url, provider)?;
             read_cape(&bytes)?;
             Ok::<_, String>(bytes)
         })
         .transpose()?;
     Ok(RemoteLook { skin, cape })
+}
+
+fn json_from(url: &str) -> Result<Option<Value>, String> {
+    match agent(url).get(url).call() {
+        Ok(response) if response.status() == 204 => Ok(None),
+        Err(ureq::Error::Status(404, _)) => Ok(None),
+        Ok(response) if response.status() == 200 => {
+            let bytes = read_limited(response, MAX_TEXTURES)?;
+            serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|_| "The service returned an unreadable skin profile.".into())
+        }
+        Ok(response) => Err(format!(
+            "The skin service returned HTTP {}.",
+            response.status()
+        )),
+        Err(error) => Err(format!("The skin service could not be reached: {error}")),
+    }
+}
+
+pub(crate) fn minecraft_textures(profile: &Value) -> Result<Option<Value>, String> {
+    use base64::Engine;
+    let Some(property) = profile["properties"]
+        .as_array()
+        .and_then(|properties| properties.iter().find(|entry| entry["name"] == "textures"))
+    else {
+        return Ok(None);
+    };
+    let data = property["value"]
+        .as_str()
+        .and_then(|value| base64::engine::general_purpose::STANDARD.decode(value).ok())
+        .ok_or("Minecraft returned an invalid texture property.")?;
+    let mut value: Value = serde_json::from_slice(&data)
+        .map_err(|_| "Minecraft returned an unreadable skin profile.")?;
+    Ok(value
+        .as_object_mut()
+        .and_then(|value| value.remove("textures")))
 }
 
 fn agent(url: &str) -> ureq::Agent {
@@ -256,27 +323,36 @@ fn read_limited(response: ureq::Response, limit: u64) -> Result<Vec<u8>, String>
     Ok(bytes)
 }
 
-fn fetch_png(url: &str) -> Result<Vec<u8>, String> {
+fn fetch_png(url: &str, provider: Provider) -> Result<Vec<u8>, String> {
     let response = agent(url)
         .get(url)
         .call()
-        .map_err(|error| format!("Could not download an Ely.by texture: {error}"))?;
+        .map_err(|error| format!("Could not download a {} texture: {error}", provider.name()))?;
+    if response.status() != 200 {
+        return Err(format!(
+            "{} returned HTTP {} for a texture.",
+            provider.name(),
+            response.status()
+        ));
+    }
     read_limited(response, MAX_PNG)
 }
 
-fn ely_textures(value: &Value) -> Result<(Option<(String, Model)>, Option<String>), String> {
+type TextureUrls = (Option<(String, Model)>, Option<String>);
+
+fn textures(value: &Value, provider: Provider) -> Result<TextureUrls, String> {
     let skin = value
         .get("SKIN")
         .map(|part| {
             let url = part
                 .get("url")
                 .and_then(Value::as_str)
-                .ok_or("Ely.by did not name a skin texture.")?;
+                .ok_or("The profile did not name a skin texture.")?;
             let model = match part.pointer("/metadata/model").and_then(Value::as_str) {
                 Some("slim") => Model::Slim,
                 _ => Model::Classic,
             };
-            Ok::<_, String>((texture_url(url, false)?, model))
+            Ok::<_, String>((texture_url(url, provider, false)?, model))
         })
         .transpose()?;
     let cape = value
@@ -285,18 +361,16 @@ fn ely_textures(value: &Value) -> Result<(Option<(String, Model)>, Option<String
             let url = part
                 .get("url")
                 .and_then(Value::as_str)
-                .ok_or("Ely.by did not name a cape texture.")?;
-            texture_url(url, true)
+                .ok_or("The profile did not name a cape texture.")?;
+            texture_url(url, provider, true)
         })
         .transpose()?;
-    if skin.is_none() && cape.is_none() {
-        return Err("Ely.by has no skin or cape for this name.".into());
-    }
     Ok((skin, cape))
 }
 
-fn texture_url(raw: &str, cape: bool) -> Result<String, String> {
-    let mut url = reqwest::Url::parse(raw).map_err(|_| "Ely.by named an invalid texture URL.")?;
+fn texture_url(raw: &str, provider: Provider, cape: bool) -> Result<String, String> {
+    let unsupported = || format!("{} named an unsupported texture URL.", provider.name());
+    let mut url = reqwest::Url::parse(raw).map_err(|_| unsupported())?;
     if !matches!(url.scheme(), "http" | "https")
         || url.port().is_some()
         || !url.username().is_empty()
@@ -304,11 +378,11 @@ fn texture_url(raw: &str, cape: bool) -> Result<String, String> {
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return Err("Ely.by named an unsupported texture URL.".into());
+        return Err(unsupported());
     }
     let path = url.path();
-    let allowed = match url.host_str() {
-        Some("ely.by") => {
+    let allowed = match (provider, url.host_str()) {
+        (Provider::Ely, Some("ely.by")) => {
             let prefix = if cape {
                 "/storage/cloaks/"
             } else {
@@ -318,16 +392,28 @@ fn texture_url(raw: &str, cape: bool) -> Result<String, String> {
                 .and_then(|name| name.strip_suffix(".png"))
                 .is_some_and(|name| !name.is_empty() && name.bytes().all(|c| c.is_ascii_hexdigit()))
         }
-        Some("textures.minecraft.net") => path
+        (Provider::Ely | Provider::Minecraft, Some("textures.minecraft.net")) => path
             .strip_prefix("/texture/")
             .is_some_and(|hash| !hash.is_empty() && hash.bytes().all(|c| c.is_ascii_hexdigit())),
+        (Provider::TLauncher, Some("auth.tlauncher.org")) => path
+            .strip_prefix(if cape {
+                "/skin/fileservice/capes/"
+            } else {
+                "/skin/fileservice/skins/"
+            })
+            .and_then(|file| file.strip_suffix(".png"))
+            .is_some_and(|name| {
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+            }),
         _ => false,
     };
     if !allowed {
-        return Err("Ely.by named an unsupported texture URL.".into());
+        return Err(unsupported());
     }
-    url.set_scheme("https")
-        .map_err(|_| "Ely.by named an unsupported texture URL.")?;
+    url.set_scheme("https").map_err(|_| unsupported())?;
     Ok(url.to_string())
 }
 
@@ -339,7 +425,7 @@ pub fn keep_remote(
     remote: &RemoteLook,
     current: &Look,
 ) -> Result<Look, String> {
-    if !crate::account::valid_offline_name(name) {
+    if !safe_local_name(name) {
         return Err("The offline player name is no longer valid.".into());
     }
     if let Some((bytes, _)) = &remote.skin {
@@ -361,6 +447,16 @@ pub fn keep_remote(
         look.cape = true;
     }
     Ok(look)
+}
+
+// The generated name file can be edited by hand. Only use a name that can be a single filename
+// component on every launcher platform.
+fn safe_local_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 16
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
 fn keep_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {

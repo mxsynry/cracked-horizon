@@ -34,6 +34,11 @@ pub const MINECRAFT_ISSUES: &str = "https://bugs.mojang.com";
 /// The GitHub repository whose main branch is trusted for prebuilt native-mod base commits.
 pub const HORIZON_GITHUB_REPO: &str = "horizon-rust/horizon";
 
+pub const ELY_TEXTURES: &str = "https://skinsystem.ely.by/textures/";
+pub const ELY_SKIN_EDITOR: &str = "https://ely.by/skins/add";
+pub const SKLAUNCHER_SKINS: &str = "https://skmedix.pl/settings/customization";
+pub const TLAUNCHER_TEXTURES: &str = "https://auth.tlauncher.org/skin/profile/texture/login/";
+
 /// Horizon's license and issue tracker, offered by the official build's Mods screen.
 pub const LICENSE: &str = "https://github.com/horizon-rust/horizon/blob/main/LICENSE";
 pub const ISSUES: &str = "https://github.com/horizon-rust/horizon/issues";

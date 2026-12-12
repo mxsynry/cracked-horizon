@@ -111,7 +111,10 @@ impl Game<'_> {
             title.set_alt_down(state.alt_key());
         }
         // Whether another device (the pad, or a registered source) still holds sneak or sprint.
-        let elsewhere = [self.input_holds("key.sneak"), self.input_holds("key.sprint")];
+        let elsewhere = [
+            self.input_holds("key.sneak"),
+            self.input_holds("key.sprint"),
+        ];
         horizon_client_input::modifiers::reconcile(
             self.modifiers,
             &mut self.physical_keys,
@@ -276,9 +279,8 @@ impl Game<'_> {
                 return Ok(());
             }
         }
-        // Sneak and sprint are ToggleKeyMappings: a press (or a key
-        // repeat) flips them when toggling; only releases reach them
-        // behind a screen (KeyboardHandler.keyPress).
+        // Sneak and sprint are ToggleKeyMappings. A held sprint key's repeat must not
+        // undo the latch. Only releases reach them behind a screen.
         let toggle = match key {
             KeyCode::ShiftLeft => Some((0, self.settings.toggle_crouch)),
             KeyCode::ControlLeft => Some((1, self.settings.toggle_sprint)),

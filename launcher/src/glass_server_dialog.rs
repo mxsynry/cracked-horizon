@@ -528,17 +528,17 @@ impl Launcher {
                 div()
                     .flex()
                     .flex_col()
-                    .child(ui::text(15., FontWeight::SEMIBOLD, ink::FULL).child(tr("Check Minecraft accounts")))
+                    .child(ui::text(15., FontWeight::SEMIBOLD, ink::FULL).child(tr("Allow offline players")))
                     .child(
                         ui::text(13., FontWeight::NORMAL, ink::QUIET)
                             .mt(px(2.))
                             .max_w(px(560.))
                             .line_height(px(19.5))
-                            .child(tr("On: players need a Minecraft account and cannot use someone else's name. Turn it off for offline players, and keep Friends only on.")),
+                            .child(tr("Players can join without signing in. Turn off to require a valid Minecraft session.")),
                     ),
             )
             .child(
-                ui::toggle("create-accounts", check, self.look.accent, self.look.on_accent, &t)
+                ui::toggle("create-accounts", !check, self.look.accent, self.look.on_accent, &t)
                     .on_click(set(cx, |c| c.check_accounts = !c.check_accounts)),
             );
 

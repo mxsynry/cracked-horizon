@@ -5,6 +5,21 @@ use super::*;
 use horizon_launcher::account::Player;
 
 impl Launcher {
+    pub(super) fn player_head_key(&self, who: &Player, name: &str) -> String {
+        match who {
+            Player::Microsoft(uuid)
+                if self
+                    .accounts
+                    .accounts
+                    .iter()
+                    .any(|account| account.uuid == *uuid && !account.is_local_microsoft()) =>
+            {
+                uuid.clone()
+            }
+            _ => crate::profile_heads::offline_key(name),
+        }
+    }
+
     /// The chip's two lines: the name that plays, and how.
     pub(super) fn who_plays(&self) -> (String, &'static str) {
         match self.accounts.player() {
@@ -43,7 +58,10 @@ impl Launcher {
             .play_as(account::store(), who)
             .and_then(|()| accounts.save());
         match done {
-            Ok(()) => self.accounts = accounts,
+            Ok(()) => {
+                self.accounts = accounts;
+                self.load_profile_heads();
+            }
             Err(e) => self.sign_in_state = Some(SignInState::Done(Err(e))),
         }
         self.account_menu = false;
@@ -108,6 +126,7 @@ impl Launcher {
             }));
         for (i, (who, name, how)) in self.players().into_iter().enumerate() {
             let chosen = who == now;
+            let head = self.player_head_key(&who, &name);
             menu = menu.child(
                 div()
                     .id(SharedString::from(format!("account-pick-{i}")))
@@ -120,15 +139,7 @@ impl Launcher {
                     .rounded(px(theme::RADIUS))
                     .cursor_pointer()
                     .hover(move |s| s.bg(t.plate_soft))
-                    .child(self.profile_heads.draw(
-                        match &who {
-                            Player::Microsoft(uuid) => Some(uuid),
-                            _ => None,
-                        },
-                        24.,
-                        self.scale,
-                        &t,
-                    ))
+                    .child(self.profile_heads.draw(Some(&head), 24., self.scale, &t))
                     .child(
                         div()
                             .flex()
@@ -277,7 +288,10 @@ impl Launcher {
                         button("game-name-new", "New name", Kind::Ghost, &t).on_click(cx.listener(
                             |this, _: &ClickEvent, _, cx| {
                                 match instances::new_player_name() {
-                                    Ok(name) => this.offline_name = Some(name),
+                                    Ok(name) => {
+                                        this.offline_name = Some(name);
+                                        this.load_profile_heads();
+                                    }
                                     Err(e) => this.sign_in_state = Some(SignInState::Done(Err(e))),
                                 }
                                 cx.notify();

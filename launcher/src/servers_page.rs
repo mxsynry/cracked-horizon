@@ -52,6 +52,7 @@ pub(super) enum Field {
     Command,
     AddPlayer,
     OfflineName,
+    SkinUsername,
     Motd,
     Port,
     Token,
@@ -1241,6 +1242,7 @@ impl Launcher {
                     Key::Enter if matches!(f, Field::InstanceName | Field::InstanceGroup) => {
                         this.save_instance(cx)
                     }
+                    Key::Enter if f == Field::SkinUsername => this.find_skin(cx),
                     Key::Enter => this.field_enter(f),
                     Key::Escape => {
                         this.servers.confirm_delete = false;
@@ -1306,6 +1308,7 @@ impl Launcher {
             | Field::InstanceModsFilter
             | Field::ConsoleSearch
             | Field::WardrobeSearch
+            | Field::SkinUsername
             | Field::JavaArgs
             | Field::JavaHome
             | Field::JavaAuthServer
@@ -2563,7 +2566,7 @@ impl Launcher {
             .setting("server", "online_mode")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let accounts_switch = switch("online-mode", accounts, &t)
+        let offline_switch = switch("offline-mode", !accounts, &t)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.set_setting("server.online_mode", (!accounts).to_string());
                 cx.notify();
@@ -2646,19 +2649,19 @@ impl Launcher {
                 ),
             )
             .child(self.setting_row(
-                "Check Minecraft accounts",
+                "Allow offline players",
                 if accounts {
                     format!(
                         "{} {later}",
-                        tr("On: players must own Minecraft and sign in with Microsoft.")
+                        tr("Players need a valid Minecraft session to join.")
                     )
                 } else {
                     format!(
                         "{} {later}",
-                        tr("Off: anyone can play under any name, so keep Friends only on.")
+                        tr("Player names are not verified. Turn on the whitelist for a private server.")
                     )
                 },
-                accounts_switch,
+                offline_switch,
             ))
             .child(self.background_row(cx))
             .child(self.delete_server_section(status, cx));

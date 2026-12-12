@@ -341,6 +341,7 @@ struct Seat {
     client: Option<Arc<horizon_cosmetics::Cosmetics>>,
     /// Item files from a folder (`HORIZON_COSMETICS_LOCAL`).
     local: bool,
+    local_outfit: Option<horizon_cosmetics::Worn>,
     /// Show my cosmetics on its way to the service.
     mine: AccountSync,
     /// Show me as a Horizon player: sent at start, on each change and every hour while on.
@@ -516,6 +517,10 @@ impl Seat {
             let (client, local) = Cosmetics::client();
             self.client = Some(Arc::new(client));
             self.local = local;
+            self.local_outfit = std::env::var_os(horizon_cosmetics::local::OUTFIT_ENV)
+                .map(std::path::PathBuf::from)
+                .map(|dir| horizon_cosmetics::local::outfit(&dir))
+                .filter(|items| !items.is_empty());
             // Others' emotes come from the service only (a local folder has no one playing).
             if !local {
                 self.feed = Some(horizon_cosmetics::Feed::new(http()));
@@ -627,11 +632,14 @@ impl Seat {
         if !(styles || marks) {
             return None;
         }
-        let uuid = self.uuid_of(m)?;
-        let mut frame = self.client.as_ref()?.frame();
-        let mark = (marks && frame.horizon(uuid)).then_some(MARK);
-        let worn = if styles { frame.worn(uuid) } else { None };
-        drop(frame);
+        let mark = (|| {
+            let uuid = self.uuid_of(m)?;
+            (marks && self.client.as_ref()?.frame().horizon(uuid)).then_some(MARK)
+        })();
+        let worn = styles.then(|| self.worn(m)).flatten();
+        if mark.is_none() && worn.is_none() {
+            return None;
+        }
         let others = if self.others() == Others::Shown {
             Others::Shown
         } else {
@@ -653,6 +661,17 @@ impl Seat {
             Kind::Player => m.uuid,
             _ => None,
         }
+    }
+
+    fn worn(&self, model: &PlayerModel) -> Option<horizon_cosmetics::Worn> {
+        let own = model.kind == Kind::Own;
+        if !self.shows(own) {
+            return None;
+        }
+        if own && let Some(outfit) = &self.local_outfit {
+            return Some(outfit.clone());
+        }
+        worn_of(self.client.as_ref()?, true, || self.uuid_of(model))
     }
 
     /// `item` as the hooks show it, kept from its first sight.
@@ -725,14 +744,16 @@ impl Seat {
             let (t, w) = p.at(ticks)?;
             (p.item.vertices > 0).then(|| (p.item.clone(), t, w))
         });
-        let client = self.client.as_ref().filter(|_| bodies);
-        let worn = client.and_then(|c| worn_of(c, self.shows(own), || self.uuid_of(m)));
+        let worn = bodies.then(|| self.worn(m)).flatten();
         // Items on one bone (a back item, a shoulder pet and a shirt ride the body) share its
         // matrix: the head, the body and the two arms at most.
         let mut bones: [Option<(Bone, [[f32; 4]; 4])>; 4] = [None; 4];
         let worn_items = worn.iter().flat_map(|w| w.iter()).map(|i| (i, None));
         let emote_items = emote.iter().map(|(i, t, w)| (i, Some((*t, *w))));
         for (item, emoting) in worn_items.chain(emote_items) {
+            if item.slot == Slot::Emote && emoting.is_none() {
+                continue;
+            }
             // On no bone, around the model in the world.
             if let (Slot::Companion | Slot::Trail | Slot::Aura, None) = (item.slot, emoting) {
                 if draw.pass() == Pass::World {
@@ -779,10 +800,7 @@ impl Seat {
 
     /// The window's own companion while its body is out of view.
     fn first_person(&mut self, m: &PlayerModel, draw: &mut dyn PlayerDraw) {
-        let Some(client) = self.client.as_ref().filter(|_| !m.invisible) else {
-            return;
-        };
-        let Some(worn) = worn_of(client, self.shows(true), || self.uuid_of(m)) else {
+        let Some(worn) = (!m.invisible).then(|| self.worn(m)).flatten() else {
             return;
         };
         if let Some(item) = worn.iter().find(|i| i.slot == Slot::Companion) {
