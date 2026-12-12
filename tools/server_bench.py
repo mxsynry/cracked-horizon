@@ -11,6 +11,8 @@ then measures for a while:
 - chunks the bots receive per second (new terrain while the `explore` bots fly outwards), chunks sent again
   while a bot still held them, and the moves the server refused (pull-backs; "moved too quickly" and
   "moved wrongly" lines);
+- the block changes a second the `build` bots made, as the server told them back (they also use chests, chat
+  and send `/msg`: a block log's and chat moderation's load);
 - the start time to `Done`, and every bot that failed to join or was dropped.
 
     python3 tools/server_bench.py --servers horizon,vanilla --bots 1,10,25 --behaviour walk,explore
@@ -36,6 +38,10 @@ Two more Java servers, both dev-only downloads into .local/server-bench/jars (ne
   tools/benchmark-deps/mods.lock.json (and Fabric API only if Lithium asks for it), checked against the lock's SHA-512.
 Both run with the same heap as vanilla (`--heap`).
 
+Three more load shapes for the chunk senders (`--churn`, `--slow`, `--hop`, below) run beside the main bots; with
+`HORIZON_CHUNK_STATS=10` Horizon logs how its chunk caches did (`chunk_cache` in each run), and
+`HORIZON_CHUNK_CACHE=...` changes their policy (src/lan/chunk_cache.rs).
+
 `--profile[=ARGS]` has Horizon record its measure window with `horizon-report ARGS` and attaches the run's record with `horizon-perf attach` (docs/hosting.md).
 
 `--spread N` measures a server whose players are spread out (#11755): once the bots are in, the console teleports
@@ -46,8 +52,8 @@ warm-up. The points come from `--seed`, so every run and every server gets the s
 `--pumpkin`: a black box, nothing of it is read or shipped. A first start in a scratch folder (on 127.0.0.1
 only, without telemetry) writes its default configuration; every run gets that file with the same settings
 as the others (seed, view and simulation distance 10, creative, offline, no encryption, 127.0.0.1) and
-Pumpkin's Bedrock and LAN listeners, query, plugins and telemetry off. docs/performance/server-vs-pumpkin.md
-has the comparison and its commands.
+Pumpkin's Bedrock and LAN listeners, query, plugins and telemetry off. docs/performance/server-benchmarks.md
+has the five-way comparison and its commands.
 """
 
 import argparse
@@ -138,6 +144,10 @@ class Server:
 
     def __init__(self, command, directory, log_path, env=None):
         self.lines = []
+        # Monotonic arrival time of each line, parallel to `lines`: a duration measured to a
+        # line (a save's `Saved the game`) must not include however long the reader was busy
+        # before polling for it.
+        self.line_times = []
         self.lock = threading.Lock()
         self.log = log_path.open('w', encoding='utf-8')
         self.process = subprocess.Popen([str(c) for c in command], cwd=directory, stdin=subprocess.PIPE,
@@ -150,6 +160,7 @@ class Server:
         for line in self.process.stdout:
             with self.lock:
                 self.lines.append(line.rstrip('\n'))
+                self.line_times.append(time.monotonic())
             self.log.write(line)
             self.log.flush()
 
@@ -160,6 +171,14 @@ class Server:
     def since(self, n):
         with self.lock:
             return self.lines[n:]
+
+    def line_time(self, n, needle):
+        """When (monotonic) the first line from `n` containing `needle` arrived, or None."""
+        with self.lock:
+            for line, at in zip(self.lines[n:], self.line_times[n:]):
+                if needle in line:
+                    return at
+        return None
 
     def wait_for(self, pattern, timeout):
         regex = re.compile(pattern)
@@ -333,22 +352,49 @@ def pumpkin_config(text, port, args):
     return head + rest
 
 
-def tick_query(server):
-    """Asks `tick query` and reads the average and percentiles it prints (both servers print the same)."""
+def save_stats(lines):
+    """The last `save-palette-stats` line the server printed (HORIZON_SAVE_STATS=1), as numbers."""
+    found = [l for l in lines if 'save-palette-stats' in l]
+    if not found:
+        return {}
+    return {'save_palette': {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', found[-1])}}
+
+
+def tick_query_start(server):
+    """Sends `tick query` and returns the state `tick_query_poll` reads its answer from."""
     start = server.count()
     server.console('tick query')
-    deadline = time.time() + 5
-    average = percentiles = None
-    while time.time() < deadline and (average is None or percentiles is None):
-        for line in server.since(start):
-            if (m := TICK_AVERAGE.search(line)) and average is None:
-                average = float(m.group(1))
-            if (m := TICK_PERCENTILES.search(line)) and percentiles is None:
-                percentiles = tuple(float(g) for g in m.groups())
-        time.sleep(0.05)
-    if average is None or percentiles is None:
-        return None
-    return {'average': average, 'p50': percentiles[0], 'p95': percentiles[1], 'p99': percentiles[2]}
+    return {'from': start, 'deadline': time.monotonic() + 5, 'average': None, 'percentiles': None}
+
+
+def tick_query_poll(server, query):
+    """Reads what a started `tick query` has printed so far, without waiting for the rest.
+
+    Returns `(result, done)`: the average and percentiles (both servers print the same) once
+    both lines are in, `None` once the five-second deadline passes without them.
+    """
+    for line in server.since(query['from']):
+        if (m := TICK_AVERAGE.search(line)) and query['average'] is None:
+            query['average'] = float(m.group(1))
+        if (m := TICK_PERCENTILES.search(line)) and query['percentiles'] is None:
+            query['percentiles'] = tuple(float(g) for g in m.groups())
+    if query['average'] is not None and query['percentiles'] is not None:
+        p = query['percentiles']
+        return {'average': query['average'], 'p50': p[0], 'p95': p[1], 'p99': p[2]}, True
+    if time.monotonic() >= query['deadline']:
+        return None, True
+    return None, False
+
+
+def tick_query(server):
+    """Asks `tick query` and reads the average and percentiles it prints, waiting for them."""
+    query = tick_query_start(server)
+    result, done = None, False
+    while not done:
+        result, done = tick_query_poll(server, query)
+        if not done:
+            time.sleep(0.05)
+    return result
 
 
 def server_command(kind, directory, args):
@@ -526,6 +572,18 @@ def spread(server, bot_lines, bots, size, seed, wait, height=0):
     return online
 
 
+def block_changes(window, summary):
+    """A run with `build` bots: the block changes a second over the measured window, as the server told the bots
+    of them, and over the whole run the chests they opened and the chat lines and /msg they sent."""
+    if not summary.get('block_changes'):
+        return {}
+    out = {k: summary.get(k) for k in ('block_changes', 'chests_opened', 'chat_lines', 'msgs')}
+    if len(window) > 1:
+        out['block_changes_per_second'] = round(
+            (window[-1]['block_changes'] - window[0]['block_changes']) / (len(window) - 1), 2)
+    return out
+
+
 def populate(server, spec, seed):
     """Fills the level around the players with `spec` = "items,carts,mobs" (counts), as a busy server has it: the
     entity tracker and the entity states cost by what is in the level, not only by how many players walk in it.
@@ -544,6 +602,65 @@ def populate(server, spec, seed):
         for _ in range(count):
             dx, dz = rng.randint(-120, 120), rng.randint(-120, 120)
             server.console(f'execute at @r run summon {kind} ~{dx} ~3 ~{dz} {data}'.rstrip())
+
+
+CHUNK_CACHE = re.compile(r'\[chunk-cache\] (\{.*\})')
+
+
+def chunk_cache_stats(lines):
+    """The last `[chunk-cache]` statistics line in `lines` (`HORIZON_CHUNK_STATS`), or None."""
+    for line in reversed(lines):
+        if match := CHUNK_CACHE.search(line):
+            return json.loads(match.group(1))
+    return None
+
+
+def start_sidecars(server, args, port, bot_lines, stop):
+    """`--churn`, `--slow` and `--hop` beside the main bots, until `stop` is set. Returns the threads and
+    processes to wait for and end."""
+    procs, threads = [], []
+
+    def spawn(name, count, behaviour, seconds, *extra):
+        proc = subprocess.Popen(
+            [*bots_command(args), '--server', f'{args.connect}:{port}', '--bots', str(count), '--behaviour', behaviour,
+             '--join-every', '0.5', '--seconds', str(max(int(seconds), 5)), '--seed', str(args.seed), '--name', name,
+             *extra], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        procs.append(proc)
+        return proc
+
+    if args.churn:
+        count, period = (int(n) for n in args.churn.split(','))
+
+        def churn():
+            # Players who leave and come back: each round is new names, so a new join and a new view.
+            round_ = 0
+            while not stop.is_set():
+                proc = spawn(f'Churn{round_}x', count, 'walk', period)
+                round_ += 1
+                while proc.poll() is None and not stop.is_set():
+                    time.sleep(0.5)
+        threads.append(threading.Thread(target=churn, daemon=True))
+    if args.slow:
+        # Clients that connect and never read: what is sent to them queues up on the server.
+        spawn('Slow', args.slow, 'walk', 10 ** 6, '--no-read')
+    if args.hop:
+        def hop():
+            # Every few seconds half the bots go to the End and back: levels changing under the senders.
+            while not stop.wait(args.hop):
+                spawn_at, _, _ = bots_status(list(bot_lines))
+                if spawn_at is None:
+                    continue
+                x, y, z = spawn_at
+                for i in range(0, args.bots_hopping, 2):
+                    server.console(f'execute in minecraft:the_end run tp Bot{i} {100 * i} 100 {100 * i}')
+                if stop.wait(args.hop):
+                    return
+                for i in range(0, args.bots_hopping, 2):
+                    server.console(f'execute in minecraft:overworld run tp Bot{i} {x + 40 * i} {y + BOT_HEIGHT} {z}')
+        threads.append(threading.Thread(target=hop, daemon=True))
+    for thread in threads:
+        thread.start()
+    return threads, procs
 
 
 def run_once(kind, bots, behaviour, args, out):
@@ -606,23 +723,69 @@ def run_once(kind, bots, behaviour, args, out):
             time.sleep(max(0.0, warm_until - time.time()))
         else:
             time.sleep(bots * args.join_every + args.warmup)
+        stop_sidecars = threading.Event()
+        args.bots_hopping = bots
+        sidecars = start_sidecars(server, args, port, bot_lines, stop_sidecars) if kind == 'horizon' else ([], [])
         profiling = start_profile(server, kind, args)
+        # Horizon's chunk caches' counters as the measured window starts (the server logs them every few seconds).
+        cache_before = chunk_cache_stats(server.since(0)) if kind == 'horizon' else None
         measure_start = time.time()
-        rss, cpu, ticks = [], [], []
+        rss, ticks = [], []
         _, last_cpu = tree_usage(server.process.pid)
         last_time = time.time()
+        first_cpu, first_time = last_cpu, last_time
+        next_sample = last_time + 1
         next_query = time.time()
+        next_save = time.time() + (args.save_every or 0)
+        saves = []
+        # A save in flight: (timer started just before the command, its deadline, first new line).
+        pending_save = None
+        # A `tick query` in flight, polled like the save: waiting it out blocked
+        # the loop for up to five seconds, stalling both the sampler and the
+        # save poll.
+        pending_query = None
         while time.time() - measure_start < args.seconds:
-            time.sleep(1)
+            # Poll pending work finely instead of waiting it out, so the
+            # one-second resource sampler keeps running through it.
+            time.sleep(0.05 if pending_save or pending_query else 1)
             now = time.time()
-            r, c = tree_usage(server.process.pid)
-            rss.append(r)
-            cpu.append((c - last_cpu) / (now - last_time) * 100)
-            last_cpu, last_time = c, now
-            if now >= next_query:
-                if (t := tick_query(server)) is not None:
-                    ticks.append(t)
+            if now >= next_sample:
+                r, c = tree_usage(server.process.pid)
+                rss.append(r)
+                last_cpu, last_time = c, now
+                next_sample = now + 1
+            if pending_save is not None:
+                started, deadline, begin = pending_save
+                # `save-all flush` returns after every queued chunk write is on disk. End
+                # the duration at the line's arrival, not at this poll: the loop may have
+                # been sampling (or a tick query may have just been answered) since.
+                if (saved_at := server.line_time(begin, 'Saved the game')) is not None:
+                    saves.append(round(saved_at - started, 3))
+                    pending_save = None
+                    next_save = now + args.save_every
+                elif time.monotonic() >= deadline:
+                    saves.append(None)
+                    pending_save = None
+                    next_save = now + args.save_every
+            elif args.save_every and now >= next_save:
+                # Start the timer here, immediately before the command: the
+                # duration is the save's, not the sampling work before it.
+                started = time.monotonic()
+                begin = server.count()
+                server.console('save-all flush')
+                pending_save = (started, started + 60, begin)
+            if pending_query is not None:
+                t, done = tick_query_poll(server, pending_query)
+                if done:
+                    if t is not None:
+                        ticks.append(t)
+                    pending_query = None
+            elif now >= next_query:
+                pending_query = tick_query_start(server)
                 next_query = now + 5
+        stop_sidecars.set()
+        for proc in sidecars[1]:
+            proc.terminate()
         bot_process.wait(timeout=total + 120)
         time.sleep(0.5)
         errors_read.join(timeout=5)
@@ -657,7 +820,9 @@ def run_once(kind, bots, behaviour, args, out):
             # /tick query reports times, not the rate: 20 while the average fits in 50 ms.
             'tps': round(min(20.0, 1000 / max(statistics.fmean([t['average'] for t in ticks]), 1e-9)), 2) if ticks else None,
             'rss_mb': {'mean': mean([r / 1e6 for r in rss]), 'max': round(max(rss) / 1e6, 1) if rss else None},
-            'cpu_percent': mean(cpu),
+            # Total CPU time over total elapsed time, so samples spanning a
+            # pending save (or a tick query) weigh by their span, not equally.
+            'cpu_percent': round((last_cpu - first_cpu) / (last_time - first_time) * 100, 2) if last_time > first_time else None,
             'chunks_per_second': mean([l['chunks_per_second'] for l in window]),
             # Over the measured window: different chunks reaching the bots, chunks they had dropped and got
             # again (walking back), ticks the bots stood still waiting for their own chunk, and moves the server
@@ -665,6 +830,7 @@ def run_once(kind, bots, behaviour, args, out):
             **({k + '_per_second': round((window[-1][k] - window[0][k]) / max(len(window) - 1, 1), 2)
                 for k in ('unique', 'forgotten', 'waited_ticks', 'pulled_back')} if len(window) > 1 else {}),
             'chunks_total': summary.get('chunks'),
+            **block_changes(window, summary),
             # Per bot over the whole run: every chunk received, the different ones, and those sent again
             # while the bot still held them.
             'chunks_per_bot': {k: mean([b['chunks'] for b in v]) for k, v in by_behaviour.items()},
@@ -675,10 +841,17 @@ def run_once(kind, bots, behaviour, args, out):
             'anticheat_flags': flag_count(directory),
             'moved_wrongly': sum('moved wrongly!' in l for l in server.since(0)),
             'bots_joined': summary.get('joined'),
+            # Wire bytes the bots received over the whole run (after compression), and sent.
+            'bots_bytes_in': summary.get('bytes_in'),
+            'bots_bytes_out': summary.get('bytes_out'),
+            'chunk_cache_before': cache_before,
+            'chunk_cache': chunk_cache_stats(server.since(0)) if kind == 'horizon' else None,
             # From the bot's first packet to its spawn position, in ms.
             'join_ms': summary.get('join_time'),
             'bots_failed': [b for b in summary.get('per_bot', []) if b.get('error')],
             'tick_queries': len(ticks),
+            **({'save_all_seconds': saves} if args.save_every else {}),
+            **save_stats(server.since(0)),
         })
         if profiling:
             finish_profile(server, directory, result)
@@ -739,6 +912,9 @@ def parse_args(argv=None):
     parser.add_argument('--join-every', type=float, default=1.0)
     parser.add_argument('--capture', type=Path, help='capture first bot play packets for protocol replay (overwritten each run)')
     parser.add_argument('--warmup', type=int, default=60)
+    parser.add_argument('--save-every', type=int, default=0,
+                        help='run `save-all flush` every N seconds of the measure window and report how long each takes; '
+                             'the Horizon save-palette counters in the report also need HORIZON_SAVE_STATS=1 in the environment')
     parser.add_argument('--seconds', type=int, default=300)
     parser.add_argument('--seed', type=int, default=12345)
     parser.add_argument('--explore-speed', type=float, default=0,
@@ -749,6 +925,12 @@ def parse_args(argv=None):
                              "no locator bar yet)")
     parser.add_argument('--entities', default='', metavar='ITEMS,CARTS,MOBS',
                         help='fill the level with this many dropped items, minecarts and chickens once the bots are in')
+    parser.add_argument('--churn', default='', metavar='N,SECONDS',
+                        help='horizon only: N more bots that leave and rejoin (as new players) every SECONDS')
+    parser.add_argument('--slow', type=int, default=0, metavar='N',
+                        help='horizon only: N more bots that connect and never read what they are sent')
+    parser.add_argument('--hop', type=int, default=0, metavar='SECONDS',
+                        help='horizon only: every SECONDS half the bots go to the End and back')
     parser.add_argument('--spread', type=int, default=0, metavar='N',
                         help='once the bots are in, teleport them to random points (from --seed) in an N × N square '
                              'centred on the spawn: a server whose players are spread out')
@@ -822,6 +1004,12 @@ def main():
               f'{r["mspt"]["p95"]!s:>6} {r["mspt"]["p99"]!s:>6} {r["rss_mb"]["mean"]!s:>7} {r["cpu_percent"]!s:>6} '
               f'{r["chunks_per_second"]!s:>8} {per_bot!s:>6} {r["resent"]!s:>6} {r["pulled_back"]!s:>6} '
               f'{r["bots_joined"]!s:>6} {(r.get("join_ms") or {}).get("p50_ms")!s:>7}')
+    built = [r for r in runs if 'block_changes' in r]
+    if built:
+        print('\nBlock changes a second (as the server told the bots; chests opened, chat lines, /msg in the run):')
+        for r in built:
+            print(f'{r["server"]:8} {r["behaviour"]:8} {r["bots"]:>4}  {r.get("block_changes_per_second")}  '
+                  f'({r["chests_opened"]}, {r["chat_lines"]}, {r["msgs"]})')
     if report['work']:
         print(f'\nWork, against the busiest server (chunks a second sent, new; ticks a second bots waited):')
         for row in report['work']:

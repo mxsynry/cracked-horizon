@@ -49,6 +49,8 @@ impl Entry {
     }
 }
 
+#[path = "servers/engine.rs"]
+mod engine;
 #[path = "servers/remote.rs"]
 pub mod remote;
 
@@ -703,6 +705,11 @@ pub fn run_streamed(dir: &Path, args: &[&str], line: &dyn Fn(String)) -> Result<
     stream(dir, command(dir, args).map_err(Problem::plain)?, line)
 }
 
+pub fn update(dir: &Path, line: &dyn Fn(String)) -> Result<(), Problem> {
+    engine::configure_default(dir)?;
+    run_streamed(dir, &["update"], line)
+}
+
 /// Launcher-managed Start/Restart: prepare data using the supervisor's own command description.
 /// The standalone supervisor still has no jar downloader or consent policy.
 pub fn run_managed(
@@ -711,6 +718,7 @@ pub fn run_managed(
     line: &dyn Fn(String),
     permission: crate::jars::Permission<'_>,
 ) -> Result<(), Problem> {
+    engine::configure_default(dir)?;
     let supervisor = command(dir, args).map_err(Problem::plain)?;
     let mut engine =
         horizon_server_launch::engine_command(Path::new(supervisor.get_program()), dir).map_err(
@@ -1135,6 +1143,7 @@ pub fn create(spec: &NewServer, tag: Option<&str>, log: &dyn Fn(String)) -> Resu
         &settings.iter().map(String::as_str).collect::<Vec<_>>(),
     )
     .map_err(undo)?;
+    engine::configure_default(&dir).map_err(undo)?;
     let entry = Entry {
         name,
         dir,

@@ -1,0 +1,37 @@
+diff --git a/crates/horizon-client-input/src/keymapping.rs b/crates/horizon-client-input/src/keymapping.rs
+index fd10c0a..d7ea723 100644
+--- a/crates/horizon-client-input/src/keymapping.rs
++++ b/crates/horizon-client-input/src/keymapping.rs
+@@ -189,8 +189,13 @@ impl ToggleKeys {
+     }
+     /// `KeyboardHandler.keyPress` for a key bound to `slot`: a release sets
+     /// the mapping up (`KeyMapping.set(key, false)`); a press or a repeat
+-    /// with no screen open sets it down and clicks it.
++    /// with no screen open sets it down and clicks it. Toggle Sprint changes
++    /// only on a fresh press, so holding the key can arm the next forward step.
+     pub fn key(&mut self, slot: usize, action: KeyAction, screen_open: bool, needs_toggle: bool) {
++        if slot == SPRINT && needs_toggle && action == KeyAction::Repeat && !screen_open {
++            self.0[slot].click();
++            return;
++        }
+         self.0[slot].key(action, screen_open, needs_toggle);
+     }
+     /// A controller's toggle button bound to `slot` (the pad's toggle-sneak):
+diff --git a/crates/horizon-client-input/src/window.rs b/crates/horizon-client-input/src/window.rs
+index b7ddb2e..9e8464f 100644
+--- a/crates/horizon-client-input/src/window.rs
++++ b/crates/horizon-client-input/src/window.rs
+@@ -739,6 +739,13 @@ pub fn with_icon(attributes: winit::window::WindowAttributes) -> winit::window::
+     #[cfg(target_os = "windows")]
+     let attributes =
+         winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(attributes, icon);
++    #[cfg(target_os = "ios")]
++    let attributes = {
++        use winit::platform::ios::WindowAttributesExtIOS;
++        attributes
++            .with_prefers_status_bar_hidden(true)
++            .with_prefers_home_indicator_hidden(true)
++    };
+     attributes
+ }
+ 

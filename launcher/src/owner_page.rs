@@ -7,7 +7,6 @@ impl Launcher {
     pub(crate) fn asking_owner(&self) -> bool {
         (self.owner_screen_open || sign_in_preview())
             && !self.asking_consent()
-            && self.opening.is_none()
     }
 
     /// Opens the screen and starts the sign-in on it; a sign-in already under way (its code on

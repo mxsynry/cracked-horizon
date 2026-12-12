@@ -1,0 +1,30 @@
+{
+  "android": {
+    "repository": "GoyDevv/Horizon-Android",
+    "revision": "5ad955a955f3c8ab63da3b7e0cbd26924f38e964",
+    "artifact": "Horizon-Mobile-Android-arm64",
+    "patches": [
+      {
+        "file": "android/input-and-rendering.patch",
+        "from": [
+          "https://github.com/JuanLuci/starling/commit/03d28a0a758ca8eb222f37909f392dccc7619fa1",
+          "Horizon Offline toggle sprint fix"
+        ]
+      }
+    ]
+  },
+  "ios": {
+    "repository": "Kelly-Inc/horizon-ios",
+    "revision": "cd2fbebaac98c43dcaa9492e139bc787617895ff",
+    "artifact": "Horizon-Mobile-iOS",
+    "patches": [
+      {
+        "file": "ios/input-and-rendering.patch",
+        "from": [
+          "https://github.com/CheezerOrg/horizon-mobile/commit/1257f1a29fbaed3e5a3d8b007a692d250f2df64e",
+          "Horizon Offline toggle sprint fix"
+        ]
+      }
+    ]
+  }
+}

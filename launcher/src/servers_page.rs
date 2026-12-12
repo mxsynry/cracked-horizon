@@ -17,6 +17,8 @@ mod glass_server_dialog;
 #[path = "glass_servers.rs"]
 mod glass_servers;
 use glass_servers::glass_setting_row;
+#[path = "horizonx_page.rs"]
+mod horizonx_page;
 #[path = "servers_format.rs"]
 mod servers_format;
 use servers_format::{backup_label, bytes, uptime};
@@ -267,6 +269,8 @@ pub(super) struct Servers {
     invalid: Option<(Field, &'static str)>,
     copied: Option<Instant>,
     faces: HashMap<String, Option<Vec<[u8; 4]>>>,
+    horizonx_servers: Vec<horizon_launcher::horizonx::Server>,
+    horizonx_note: Option<String>,
     tx: Sender<Event>,
     rx: Receiver<Event>,
 }
@@ -313,6 +317,8 @@ impl Servers {
             invalid: None,
             copied: None,
             faces: HashMap::new(),
+            horizonx_servers: horizon_launcher::horizonx::servers().unwrap_or_default(),
+            horizonx_note: None,
             tx,
             rx,
         }
@@ -1208,6 +1214,7 @@ impl Launcher {
         let field = base
             .id(SharedString::from(format!("field-{f:?}")))
             .track_focus(&handle)
+            .child(crate::pad_nav::field(&handle))
             .w(px(width))
             .cursor_text()
             .child(line_edit::content(
@@ -1470,7 +1477,8 @@ impl Launcher {
             .flex_col()
             .gap(px(32.))
             .child(header)
-            .child(actions);
+            .child(actions)
+            .children(self.horizonx_panel(cx));
         if let Some(p) = self
             .servers
             .problem
@@ -2878,7 +2886,7 @@ impl Launcher {
                                 "Updated to Horizon {tag}. The world was backed up first (Backups)."
                             );
                             this.server_job(format!("Updating to {tag}"), move |log| {
-                                servers::run_streamed(&dir, &["update"], log).map(|_| done)
+                                servers::update(&dir, log).map(|_| done)
                             });
                         }
                         cx.notify();

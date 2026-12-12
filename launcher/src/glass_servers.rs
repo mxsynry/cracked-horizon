@@ -69,6 +69,7 @@ impl Launcher {
         // Sculk's banner right under the server, where it is seen without scrolling past the
         // server's tabs (as before the glass look, under the page's actions).
         page = page.children(self.glass_sculk(cx));
+        page = page.children(self.horizonx_panel(cx));
         if let Some(dir) = &open {
             page = page.child(self.glass_server_tabs(dir, &status, cx));
         }
@@ -235,7 +236,7 @@ impl Launcher {
                     .gap(px(8.))
                     .child(ui::dot(tone(&status)))
                     .child(
-                        ui::text(13., FontWeight::NORMAL, ink::SOFT)
+                        ui::tabular(ui::text(13., FontWeight::NORMAL, ink::SOFT))
                             .line_height(px(19.5))
                             .child(state),
                     ),
@@ -264,7 +265,7 @@ impl Launcher {
                                     .child(name),
                             )
                             .child(
-                                ui::text(14., FontWeight::NORMAL, ink::BODY)
+                                ui::tabular(ui::text(14., FontWeight::NORMAL, ink::BODY))
                                     .mt(px(12.))
                                     .line_height(px(21.))
                                     .truncate()

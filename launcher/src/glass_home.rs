@@ -269,7 +269,7 @@ impl Launcher {
             .items_center()
             .gap(px(16.))
             .min_w_0()
-            .child(
+            .child(keyboard(
                 div()
                     .id("home-instance-icon")
                     .cursor_pointer()
@@ -279,7 +279,8 @@ impl Launcher {
                         cx.notify();
                     }))
                     .child(self.glass_instance_icon(&instance, 56.)),
-            )
+                &self.theme,
+            ))
             .child(
                 div()
                     .id("home-title")
@@ -375,7 +376,7 @@ impl Launcher {
                 horizon_launcher::developer_install::instance_status(tag, backend::is_prepared(tag))
             });
         // A soft dark scrim keeps the line readable over the brightest sky (a low sun, snow).
-        ui::text(15., FontWeight::NORMAL, ink::STRONG)
+        ui::tabular(ui::text(15., FontWeight::NORMAL, ink::STRONG))
             .mt(px(10.))
             .ml(px(-10.))
             .px(px(10.))
@@ -480,7 +481,7 @@ impl Launcher {
                 }
                 (_, true, _) => Some((
                     tr("Preparing").into(),
-                    horizon_launcher::mojang::progress().map(|(d, n)| d as f32 / n.max(1) as f32),
+                    home::download_progress().map(|(d, n)| d as f32 / n.max(1) as f32),
                 )),
                 (_, _, true) => Some((
                     self.play_step
@@ -638,7 +639,6 @@ impl Launcher {
                 .child(label)
         };
         let busy_none = busy.is_none();
-        let passive_other = busy_none && other_game.is_some();
         let group = match busy {
             Some((label, progress)) => base
                 .bg(accent.opacity(0.35))
@@ -653,7 +653,7 @@ impl Launcher {
                         .bg(accent),
                 )
                 .child(
-                    div()
+                    ui::tabular(div())
                         .relative()
                         .flex()
                         .flex_1()
@@ -670,9 +670,10 @@ impl Launcher {
             None if is_selected_running => base
                 .bg(white(0.14))
                 .border_color(white(ui::edge::HOVER))
-                .child(
+                .child(keyboard_home_inside(
                     body(tr("Stop").into(), "stop")
                         .id("play")
+                        .rounded(px(radius::LARGE))
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             if let Some(client) = &this.client {
@@ -680,7 +681,8 @@ impl Launcher {
                             }
                             cx.notify();
                         })),
-                ),
+                    glyph,
+                )),
             None if other_game.is_some() => {
                 let (phase, label, _) = other_game.unwrap();
                 let dot_tone = match phase {
@@ -814,7 +816,10 @@ impl Launcher {
                         },
                     ]))
                     .text_color(on_accent)
-                    .child(main)
+                    .child(keyboard_home_inside(
+                        main.rounded(px(radius::LARGE)),
+                        on_accent,
+                    ))
                     .child(ui::sheen(&SharedString::from("play")))
             }
         };
@@ -852,11 +857,9 @@ impl Launcher {
                 })
                 .active(|s| s.opacity(0.92).shadow(Vec::new()))
             });
-        let (group, more) = if passive_other {
-            (group, keyboard(more, &t))
-        } else {
-            (keyboard(group, &t), more)
-        };
+        // Play and its menu are each pressed on their own, so each takes the focus; the group,
+        // which presses nothing, doesn't.
+        let more = keyboard(more, &t);
         let mut wrap = div().relative().child(group.child(more));
         if open {
             let locked = any_game_active || !busy_none;
@@ -1046,7 +1049,7 @@ impl Launcher {
                 ui::edge::REST
             }))
             .child(ui::back_edge(radius::LARGE, 0.05, true))
-            .child(
+            .child(keyboard(
                 div()
                     .id("home-folder")
                     .relative()
@@ -1062,7 +1065,8 @@ impl Launcher {
                         let _ = std::fs::create_dir_all(&opener);
                         crate::glass_toast::open(cx, &opener);
                     }),
-            )
+                &t,
+            ))
             .when(open || self.folder_hovered, |d| d.child(more))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.folder_hovered = *hovered;
@@ -1157,6 +1161,7 @@ impl Launcher {
         let field = div()
             .id("friend-code")
             .track_focus(&self.friend_focus)
+            .child(crate::pad_nav::field(&self.friend_focus))
             .flex()
             .items_center()
             .size_full()
