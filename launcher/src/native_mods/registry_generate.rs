@@ -460,7 +460,9 @@ mod tests {
             proc_macro("horizon-mod-api={path='../../../.horizon/sdk/api/crates/horizon-mod-api'}")
                 .unwrap_err();
         assert!(
-            error.starts_with("src/crates/helper: a proc-macro crate can't depend on the mod API"),
+            error
+                .replace('\\', "/")
+                .starts_with("src/crates/helper: a proc-macro crate can't depend on the mod API"),
             "{error}"
         );
         proc_macro("itoa='1'").unwrap();
