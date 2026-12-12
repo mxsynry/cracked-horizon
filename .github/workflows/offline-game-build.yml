@@ -1,0 +1,101 @@
+name: Horizon game build
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform for the Horizon game binary
+        type: choice
+        default: macos-arm64
+        options: [macos-arm64, macos-x64, linux-x64, windows-x64, windows-arm64]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offline-game-${{ github.ref }}-${{ inputs.platform }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ${{ fromJSON('{"macos-arm64":"macos-15","macos-x64":"macos-15-intel","linux-x64":"ubuntu-22.04","windows-x64":"windows-latest","windows-arm64":"windows-11-vs2026-arm"}')[inputs.platform] }}
+    timeout-minutes: 120
+    env:
+      PLATFORM: ${{ inputs.platform }}
+      TARGET: ${{ inputs.platform == 'windows-arm64' && 'aarch64-pc-windows-msvc' || inputs.platform == 'macos-x64' && 'x86_64-apple-darwin' || '' }}
+      RUSTFLAGS: ${{ startsWith(inputs.platform, 'windows-') && '-C target-feature=+crt-static' || '' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+          targets: ${{ env.TARGET }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: offline-game-${{ inputs.platform }}
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
+      - name: Build game from this commit
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --locked --no-deps --format-version 1 --manifest-path launcher/Cargo.toml |
+            python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "horizon-launcher"))')
+          export HORIZON_VERSION="$version-offline"
+          args=(--release --locked -p horizon-official --bin horizon-official)
+          bin=target/release
+          if [[ -n "$TARGET" ]]; then
+            args+=(--target "$TARGET")
+            bin="target/$TARGET/release"
+          fi
+          cargo build "${args[@]}"
+          exe=""
+          [[ "$RUNNER_OS" != Windows ]] || exe=.exe
+          mkdir -p dist
+          cp "$bin/horizon-official$exe" "dist/horizon-client$exe"
+          cp LICENSE dist/
+          cp -R LICENSES dist/
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            arch=arm64
+            [[ "$PLATFORM" != macos-x64 ]] || arch=x86_64
+            test "$(lipo -archs dist/horizon-client)" = "$arch"
+            codesign --force --sign - dist/horizon-client
+            codesign --verify --strict dist/horizon-client
+          elif [[ "$RUNNER_OS" == Windows ]]; then
+            python3 tools/check_pe_arch.py "${PLATFORM#windows-}" "dist/horizon-client$exe"
+          fi
+          smoke=$(mktemp -d)
+          trap 'rm -rf "$smoke"' EXIT
+          HORIZON_HOME="$smoke/game" HORIZON_LAUNCHER_HOME="$smoke/launcher" \
+            XDG_CONFIG_HOME="$smoke/config" XDG_DATA_HOME="$smoke/data" \
+            HORIZON_LAUNCHER_NO_SELF_UPDATE=1 HORIZON_NO_AUDIO=1 \
+            "./dist/horizon-client$exe" --launch-api > "$smoke/launch-api.json"
+          python3 - "$smoke/launch-api.json" <<'PY'
+          import json
+          import os
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as reply:
+              report = json.load(reply)
+          assert report["launch_api"] and report["horizon"] == "v" + os.environ["HORIZON_VERSION"], report
+          print(report["horizon"])
+          PY
+          printf '%s\n' "$GITHUB_SHA" > dist/SOURCE-COMMIT
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            tar -C dist -czf "dist/Horizon-Offline-Game-$PLATFORM.tar.gz" horizon-client LICENSE LICENSES SOURCE-COMMIT
+          else
+            cd dist
+            python3 -m zipfile -c "Horizon-Offline-Game-$PLATFORM.zip" "horizon-client$exe" LICENSE LICENSES SOURCE-COMMIT
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Horizon-Offline-Game-${{ inputs.platform }}
+          path: dist/Horizon-Offline-Game-*
+          if-no-files-found: error

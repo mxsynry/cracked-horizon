@@ -1,0 +1,41 @@
+diff --git a/crates/horizon-client-input/src/keymapping.rs b/crates/horizon-client-input/src/keymapping.rs
+index f88b9ab..26b08e2 100644
+--- a/crates/horizon-client-input/src/keymapping.rs
++++ b/crates/horizon-client-input/src/keymapping.rs
+@@ -149,8 +149,13 @@ impl ToggleKeys {
+     }
+     /// `KeyboardHandler.keyPress` for a key bound to `slot`: a release sets
+     /// the mapping up (`KeyMapping.set(key, false)`); a press or a repeat
+-    /// with no screen open sets it down and clicks it.
++    /// with no screen open sets it down and clicks it. Toggle Sprint changes
++    /// only on a fresh press, so holding the key can arm the next forward step.
+     pub fn key(&mut self, slot: usize, action: KeyAction, screen_open: bool, needs_toggle: bool) {
++        if slot == SPRINT && needs_toggle && action == KeyAction::Repeat && !screen_open {
++            self.0[slot].click();
++            return;
++        }
+         match action {
+             KeyAction::Release => self.0[slot].set_down(false, needs_toggle),
+             KeyAction::Press | KeyAction::Repeat if !screen_open => {
+diff --git a/crates/horizon-client/src/game/shader_packs.rs b/crates/horizon-client/src/game/shader_packs.rs
+index 009fff1..05e7b60 100644
+--- a/crates/horizon-client/src/game/shader_packs.rs
++++ b/crates/horizon-client/src/game/shader_packs.rs
+@@ -291,7 +291,7 @@ impl Game<'_> {
+                         block_states: RefCell::default(),
+                     });
+                 } else {
+-                    self.pack_ids = None;
++                    self.shader_pack_failed(name, dimension, "none of its programs loaded");
+                 }
+             }
+             Ok(Err(e)) => {
+@@ -532,7 +532,7 @@ impl Game<'_> {
+                                     block_states: RefCell::default(),
+                                 });
+                             } else {
+-                                self.pack_ids = None;
++                                self.shader_pack_failed(&name, dimension, "none of its programs loaded");
+                             }
+                         }
+                         Err(panic) => self.shader_pack_failed(&name, dimension, &panic),
