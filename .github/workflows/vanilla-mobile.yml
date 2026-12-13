@@ -82,9 +82,26 @@ jobs:
       - name: Build Amethyst and the Android runtime bridge
         run: |
           set -euo pipefail
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37' 'ndk;27.3.13750724' 'build-tools;36.0.0'
+          platform="$ANDROID_HOME/platforms/android-37.0/android.jar"
+          ndk="$ANDROID_HOME/ndk/27.3.13750724/ndk-build"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          missing=()
+          [[ -s "$platform" ]] || missing+=('platforms;android-37.0')
+          [[ -x "$ndk" ]] || missing+=('ndk;27.3.13750724')
+          if [[ ! -x "$tools/apksigner" || ! -x "$tools/aapt" ]]; then
+            missing+=('build-tools;36.0.0')
+          fi
+          if (( ${#missing[@]} )); then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "${missing[@]}"
+          fi
+          for file in "$platform" "$ndk" "$tools/apksigner" "$tools/aapt"; do
+            if [[ ! -s "$file" ]]; then
+              echo "::error::Missing Android SDK file after setup: $file"
+              exit 1
+            fi
+          done
           ./scripts/languagelist_updater.sh
-          gradle :jre_lwjgl3glfw:build --no-daemon
+          # Amethyst's asset merge builds the LWJGL bridge jars as dependencies.
           gradle :app_pojavlauncher:assembleDebug --no-daemon
           cp app_pojavlauncher/build/outputs/apk/debug/app_pojavlauncher-debug.apk dist/Horizon-Vanilla-Android.apk
       - name: Sign and audit companion

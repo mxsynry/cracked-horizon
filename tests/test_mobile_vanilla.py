@@ -2,9 +2,11 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import plistlib
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -12,6 +14,10 @@ from zipfile import ZipFile
 
 from mobile import build_sources
 from mobile.vanilla.verify_package import verify
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools/ci/vendor/pyyaml-6.0.3.zip"))
+import yaml  # noqa: E402
 
 
 class MobileVanillaTests(unittest.TestCase):
@@ -73,6 +79,51 @@ class MobileVanillaTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 build_sources.stage("vanilla-ios", checkout, "distribution")
             self.assertEqual(destination.read_bytes(), b"local")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "The APK runs on an Ubuntu runner")
+    def test_apk_build_uses_installed_sdk_and_requests_only_missing_packages(self):
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/vanilla-mobile.yml"
+        steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["android"]["steps"]
+        command = next(s["run"] for s in steps if ":app_pojavlauncher:assembleDebug" in s.get("run", ""))
+        sdk = self.root / "Android SDK"
+        env = dict(os.environ, ANDROID_HOME=str(sdk), PATH=f"{self.root}:{os.environ['PATH']}")
+
+        def executable(path, text):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("#!/bin/bash\nset -eu\n" + text, encoding="utf-8")
+            path.chmod(0o755)
+
+        (self.root / "dist").mkdir()
+        executable(self.root / "scripts/languagelist_updater.sh", "exit 0")
+        executable(self.root / "gradle", """
+            [[ "$1" == :app_pojavlauncher:assembleDebug ]]
+            out=app_pojavlauncher/build/outputs/apk/debug
+            mkdir -p "$out"
+            echo built > "$out/app_pojavlauncher-debug.apk"
+        """)
+        for tool in ("ndk/27.3.13750724/ndk-build", "build-tools/36.0.0/aapt", "build-tools/36.0.0/apksigner"):
+            executable(sdk / tool, "exit 0")
+        platform = sdk / "platforms/android-37.0/android.jar"
+        platform.parent.mkdir(parents=True)
+        platform.write_bytes(b"installed")
+        # The hosted runner already has the SDK. This pass has no sdkmanager at all.
+        subprocess.run(["bash", "-c", command], env=env, cwd=self.root, check=True)
+        self.assertEqual((self.root / "dist/Horizon-Vanilla-Android.apk").read_bytes(), b"built\n")
+
+        platform.unlink()
+        manager = sdk / "cmdline-tools/latest/bin/sdkmanager"
+        executable(manager, """
+            [[ "$#" == 2 && "$1" == "--sdk_root=$ANDROID_HOME" && "$2" == 'platforms;android-37.0' ]]
+            echo installed > "$ANDROID_HOME/platforms/android-37.0/android.jar"
+        """)
+        subprocess.run(["bash", "-c", command], env=env, cwd=self.root, check=True)
+        self.assertTrue(platform.is_file())
+
+        platform.unlink()
+        executable(manager, "exit 0")
+        result = subprocess.run(["bash", "-c", command], env=env, cwd=self.root, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"android-37.0/android.jar", result.stdout)
 
     def test_android_checks_runtime_and_release_list(self):
         path = self.root / "vanilla.apk"
