@@ -43,11 +43,18 @@ impl Launcher {
                 self.client_error = Some(tr(horizon_launcher::developer_offline::NOTICE).into());
             }
             self.accounts = Accounts::load();
+            if !self.accounts.has_player() {
+                self.client_error = Some(tr("Add a player in Accounts first.").into());
+                self.starting_pack = None;
+                self.joining = None;
+                self.quick_play = None;
+                return;
+            }
             if let Some(name) = self
                 .accounts
                 .name_arg()
                 .map(str::to_owned)
-                .or_else(|| account::game_offline_name().ok())
+                .or_else(|| self.accounts.generated_name())
             {
                 cmd.arg("--name").arg(name);
             }

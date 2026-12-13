@@ -45,6 +45,9 @@ impl Launcher {
                 )
             }
             Player::Offline(name) => (name, tr("Offline")),
+            Player::GameName if !self.accounts.has_player() => {
+                (tr("Add account").into(), tr("No player selected"))
+            }
             Player::GameName => (
                 self.offline_name.clone().unwrap_or_else(|| "Player".into()),
                 tr("Offline"),
@@ -59,8 +62,7 @@ impl Launcher {
             .and_then(|()| accounts.save());
         match done {
             Ok(()) => {
-                self.accounts = accounts;
-                self.load_profile_heads();
+                self.change_player(accounts);
             }
             Err(e) => self.sign_in_state = Some(SignInState::Done(Err(e))),
         }
@@ -91,11 +93,13 @@ impl Launcher {
                 .iter()
                 .map(|n| (Player::Offline(n.clone()), n.clone(), tr("Offline"))),
         );
-        out.push((
-            Player::GameName,
-            self.offline_name.clone().unwrap_or_else(|| "Player".into()),
-            tr("Offline, the game's name"),
-        ));
+        if let Some(name) = &self.offline_name {
+            out.push((
+                Player::GameName,
+                name.clone(),
+                tr("Offline, the game's name"),
+            ));
+        }
         out
     }
 
@@ -196,15 +200,32 @@ impl Launcher {
         }
     }
 
+    fn change_player(&mut self, accounts: Accounts) {
+        self.accounts = accounts;
+        self.offline_name = self.accounts.generated_name();
+        self.skin = None;
+        self.load_profile_heads();
+        self.wardrobe_reload = matches!(self.page, Page::Wardrobe | Page::Shop);
+    }
+
+    pub(super) fn forget_game_name(&mut self) {
+        let mut accounts = Accounts::load();
+        accounts.remove_game_name();
+        match accounts.save() {
+            Ok(()) => self.change_player(accounts),
+            Err(e) => self.sign_in_state = Some(SignInState::Done(Err(e))),
+        }
+    }
+
     /// Forgets an offline name and its skin.
     pub(super) fn forget_offline(&mut self, name: &str) {
         let mut accounts = Accounts::load();
-        if accounts
+        match accounts
             .remove_offline(name, &horizon_launcher::skins::dir())
-            .is_ok()
-            && accounts.save().is_ok()
+            .and_then(|()| accounts.save())
         {
-            self.accounts = accounts;
+            Ok(()) => self.change_player(accounts),
+            Err(e) => self.sign_in_state = Some(SignInState::Done(Err(e))),
         }
     }
 
@@ -269,8 +290,6 @@ impl Launcher {
             ));
         }
         rows = rows.children(self.skin_panel(cx));
-        // The name the game made up can't be forgotten — it's what an offline player is —
-        // only rolled for a new one.
         if let Some(made_up) = self.offline_name.clone() {
             let plays = now == Player::GameName;
             let dressed = made_up.clone();
@@ -297,6 +316,14 @@ impl Launcher {
                                 cx.notify();
                             },
                         )),
+                    )
+                    .child(
+                        button("game-name-forget", "Remove", Kind::Ghost, &t).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.forget_game_name();
+                                cx.notify();
+                            }),
+                        ),
                     );
             n += 1;
             rows = rows.child(index_row(

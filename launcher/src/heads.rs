@@ -77,7 +77,7 @@ pub fn default_face(resources: &Path, uuid: &str) -> Option<Vec<[u8; 4]>> {
     face(&std::fs::read(default_skin_file(resources, uuid)?.0).ok()?)
 }
 
-fn profile_pixels(png: &[u8]) -> Option<Vec<[u8; 4]>> {
+pub fn profile_pixels(png: &[u8]) -> Option<Vec<[u8; 4]>> {
     // Check dimensions before decoding a downloaded image; skin heads need no large allocation.
     let dimensions =
         image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png)

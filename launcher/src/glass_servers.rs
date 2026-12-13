@@ -30,7 +30,7 @@ fn tone(status: &Status) -> Tone {
 impl Launcher {
     pub(super) fn glass_servers_page(&mut self, cx: &mut Context<Self>) -> Div {
         let head = glass_ui::page_head(
-            tr("Servers"),
+            tr("HorizonX"),
             tr("Host a world for your friends with buttons and no commands. The same program runs on a rented server too."),
         );
         // The mockup always shows a server: the open one, else the first.
@@ -58,18 +58,23 @@ impl Launcher {
             .gap(px(10.))
             .child(self.glass_server_list(cx))
             .children(open.is_some().then(|| self.glass_addresses(&status, cx)));
-        let mut page = div().flex().flex_col().child(head).child(
-            div()
-                .flex()
-                .items_start()
-                .gap(px(10.))
-                .child(main.flex_1().min_w_0())
-                .child(side),
-        );
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(head)
+            .child(self.horizonx_panel(cx))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(10.))
+                    .child(main.flex_1().min_w_0())
+                    .child(side),
+            );
         // Sculk's banner right under the server, where it is seen without scrolling past the
         // server's tabs (as before the glass look, under the page's actions).
         page = page.children(self.glass_sculk(cx));
-        page = page.children(self.horizonx_panel(cx));
         if let Some(dir) = &open {
             page = page.child(self.glass_server_tabs(dir, &status, cx));
         }

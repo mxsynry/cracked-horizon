@@ -32,10 +32,9 @@ fn allowed(url: &str) -> bool {
     url.scheme() == "https"
         && url.username().is_empty()
         && url.password().is_none()
-        && matches!(
-            url.host_str(),
-            Some("cdn.modrinth.com" | "github.com" | "raw.githubusercontent.com" | "gitlab.com")
-        )
+        && url
+            .host_str()
+            .is_some_and(|host| horizon_addresses::JAVA_PACK_HOSTS.contains(&host))
 }
 
 fn download(file: &horizon_port_pack::import::PackFile, stage: &Path) -> Result<(), String> {

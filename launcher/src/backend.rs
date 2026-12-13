@@ -16,9 +16,9 @@ pub const REPO: &str = "horizon-rust/horizon";
 
 /// Where a crash is reported.
 pub fn issues_url() -> String {
-    "https://github.com/mxsynry/cracked-horizon/issues".into()
+    horizon_addresses::OFFLINE_ISSUES.into()
 }
-pub const README_URL: &str = "https://github.com/mxsynry/cracked-horizon#readme";
+pub const README_URL: &str = horizon_addresses::OFFLINE_README;
 /// The players' page on connecting an AI agent (the website's docs/agents.md).
 pub const AGENT_DOCS_URL: &str = "https://playhorizon.dev/docs/agents";
 /// This launcher's version: the release workflow sets `HORIZON_LAUNCHER_VERSION` from the
@@ -2370,7 +2370,10 @@ pub fn java_game(
     let mut jvm_args = split_args(&game.jvm_args);
     if let Some(auth) = &game.custom_auth {
         let agent = crate::java_auth::injector()?;
-        jvm_args.insert(0, format!("-javaagent:{}={}", agent.display(), auth.agent_server));
+        jvm_args.insert(
+            0,
+            format!("-javaagent:{}={}", agent.display(), auth.agent_server),
+        );
     }
     fs::create_dir_all(&instance.home).map_err(|e| format!("{}: {e}", instance.home.display()))?;
     crate::java_launch::command(

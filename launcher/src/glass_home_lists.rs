@@ -286,7 +286,20 @@ impl Launcher {
         self.ping_servers(cx);
         let list = self.multiplayer.list.clone();
         let adding = self.multiplayer.adding;
-        let mut body = div().flex().flex_col();
+        let shortcuts = div().flex().items_center().gap(px(8.)).child(
+            ui::quiet("host-horizonx", tr("HorizonX"), 36., &t).on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    this.go(Page::Servers);
+                    cx.notify();
+                },
+            )),
+        );
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(shortcuts)
+            .child(self.friends_panel(cx));
         if list.is_empty() && !adding {
             return Some(
                 body.child(
@@ -368,7 +381,7 @@ impl Launcher {
         let confirming = current && self.multiplayer.confirm_remove == Some(i);
         let hover = self.list_hover_listener(key.clone(), cx);
         let ip = server.ip.clone();
-        // The mockup's dot and "address · 3 of 10", or "Offline" with Join off.
+        // A server can disable status requests and still accept login connections.
         let reach = self
             .multiplayer
             .reach
@@ -387,12 +400,12 @@ impl Launcher {
                     )
                 ),
             ),
-            multiplayer_page::Reach::Offline => {
-                (ui::Tone::Off, format!("{} · {}", server.ip, tr("Offline")))
-            }
+            multiplayer_page::Reach::Offline => (
+                ui::Tone::Off,
+                format!("{} · {}", server.ip, tr("Server status unavailable")),
+            ),
             multiplayer_page::Reach::Asking => (ui::Tone::Off, server.ip.clone()),
         };
-        let offline = reach == multiplayer_page::Reach::Offline;
         let join = ui::quiet(
             SharedString::from(format!("{key}-join")),
             tr("Join"),
@@ -400,19 +413,15 @@ impl Launcher {
             &t,
         );
         // Offline accounts may join servers that accept offline-mode players.
-        let join = if self.can_join_selected() && !offline {
+        let join = if self.can_join_selected() {
             join.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.quick_play("--server", ip.clone());
                 cx.notify();
             }))
         } else {
-            join.opacity(0.4)
-                .cursor_default()
-                .tooltip(ui::tip(tr(if offline {
-                    "This server doesn't answer right now"
-                } else {
-                    "Wait for the game to finish starting or installing"
-                })))
+            join.opacity(0.4).cursor_default().tooltip(ui::tip(tr(
+                "Wait for the game to finish starting or installing",
+            )))
         };
         let gone = server.clone();
         let remove = (current && (hovered || confirming)).then(|| {

@@ -575,24 +575,14 @@ impl Launcher {
     /// The friends let in, as chips with their face (the first is an operator), then a field to add one.
     fn create_friends(&mut self, friends: &[String], cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let own = self
-            .accounts
-            .selected()
-            .map(|a| (a.name.clone(), a.uuid.clone()));
         let mut chips = div().mt(px(12.)).flex().flex_wrap().gap(px(8.));
         for (i, name) in friends.iter().enumerate() {
-            let face = match &own {
-                Some((n, uuid)) if n == name => self.head(uuid, 30.).rounded(px(8.)),
-                _ => div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(px(30.))
-                    .rounded(px(8.))
-                    .bg(white(fill::BUTTON))
-                    .child(ui::icon("user", 16., white(ink::BODY))),
-            };
+            let key = self
+                .accounts
+                .find(name)
+                .map(|a| self.player_head_key(&account::Player::Microsoft(a.uuid.clone()), &a.name))
+                .unwrap_or_else(|| crate::profile_heads::offline_key(name));
+            let face = self.head(&key, 30.).rounded(px(8.));
             let mut chip = div()
                 .flex()
                 .items_center()
@@ -670,6 +660,25 @@ impl Launcher {
         } else {
             add.opacity(0.4).cursor_default()
         };
+        for (i, friend) in self.servers.friends.iter().enumerate() {
+            if friends.iter().any(|n| n.eq_ignore_ascii_case(&friend.name)) {
+                continue;
+            }
+            let name = friend.name.clone();
+            chips = chips.child(
+                button(
+                    format!("invite-saved-{i}"),
+                    format!("+ {name}"),
+                    Kind::Ghost,
+                    &t,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.servers.text(Field::Players).set(name.clone());
+                    this.add_create_friend();
+                    cx.notify();
+                })),
+            );
+        }
         chips.child(
             div()
                 .flex()

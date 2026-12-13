@@ -12,7 +12,7 @@ use std::{
 const RETRY: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
-pub(super) struct Heads(HashMap<String, Head>);
+pub(super) struct Heads(HashMap<String, Head>, HashMap<String, u64>);
 
 struct Head {
     url: Option<String>,
@@ -30,6 +30,34 @@ pub fn offline_key(name: &str) -> String {
 }
 
 impl Heads {
+    pub fn invalidate(&mut self, name: &str) {
+        // File modification times can repeat during rapid changes, especially on FAT.
+        *self.1.entry(name.to_ascii_lowercase()).or_default() += 1;
+    }
+
+    pub fn add_friend(&mut self, friend: &horizon_launcher::local_friends::Friend) {
+        let key = offline_key(&friend.name);
+        if self.0.contains_key(&key) {
+            return;
+        }
+        if let Some(face) = friend.face() {
+            self.0.insert(
+                key,
+                Head {
+                    url: Some("friend".into()),
+                    pending: false,
+                    face: Some(face),
+                    retry_at: None,
+                    images: RefCell::default(),
+                },
+            );
+        }
+    }
+
+    pub fn contains(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+
     /// Asks for the heads of `accounts` and of the offline names `offline` (drawn by
     /// [`offline_key`]); forgets the others.
     pub fn request(
@@ -44,7 +72,7 @@ impl Heads {
             accounts.accounts.iter().any(|a| &a.uuid == uuid) || keys.contains(uuid)
         });
         for (name, key) in offline.iter().zip(keys) {
-            // The name's own skin, by when it was last changed, so a new one is read again.
+            let revision = self.1.get(&name.to_ascii_lowercase()).copied().unwrap_or(0);
             let file = accounts
                 .look(name)
                 .skin
@@ -53,8 +81,8 @@ impl Heads {
                 .as_ref()
                 .and_then(|file| std::fs::metadata(file).ok())
                 .and_then(|m| m.modified().ok())
-                .map(|t| format!("{t:?}"))
-                .or_else(|| Some(resources.to_string_lossy().into_owned()));
+                .map(|time| format!("skin:{revision}:{time:?}"))
+                .or_else(|| Some(format!("default:{revision}:{}", resources.display())));
             if self
                 .0
                 .get(&key)
@@ -62,13 +90,12 @@ impl Heads {
             {
                 continue;
             }
-            let previous = self.0.remove(&key).and_then(|h| h.face);
             self.0.insert(
                 key.clone(),
                 Head {
                     url: url.clone(),
                     pending: true,
-                    face: previous,
+                    face: None,
                     retry_at: None,
                     images: RefCell::default(),
                 },
@@ -77,7 +104,7 @@ impl Heads {
             std::thread::spawn(move || {
                 let face = file
                     .and_then(|file| std::fs::read(file).ok())
-                    .and_then(|png| horizon_launcher::heads::face(&png))
+                    .and_then(|png| horizon_launcher::heads::profile_pixels(&png))
                     .or_else(|| horizon_launcher::heads::default_face(&resources, &key));
                 let _ = tx.send(Msg::AccountHead(key, url, face, false));
             });
@@ -124,9 +151,7 @@ impl Heads {
         if let Some(head) = self.0.get_mut(uuid).filter(|h| &h.url == url) {
             head.pending = false;
             head.retry_at = failed.then(|| Instant::now() + RETRY);
-            if face.is_some() {
-                head.face = face;
-            }
+            head.face = face;
             head.images.get_mut().clear();
         }
     }
@@ -204,5 +229,8 @@ mod tests {
             &image,
             &heads.0["player"].images.borrow()[&key]
         ));
+        heads.loaded("player", &current, None, false);
+        assert!(heads.0["player"].face.is_none());
+        assert!(heads.0["player"].images.borrow().is_empty());
     }
 }

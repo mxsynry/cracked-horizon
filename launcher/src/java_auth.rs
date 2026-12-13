@@ -11,9 +11,9 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
-pub const ELY_AUTH_BASE: &str = "https://authserver.ely.by/auth";
+pub use horizon_addresses::ELY_AUTH_BASE;
 pub const ELY_AGENT: &str = "ely.by";
-const INJECTOR_URL: &str = "https://github.com/yushijinhun/authlib-injector/releases/download/v1.2.8/authlib-injector-1.2.8.jar";
+const INJECTOR_URL: &str = horizon_addresses::AUTHLIB_INJECTOR;
 const INJECTOR_SHA256: &str = "9c7f4343e6c82034958ffb48c14a2cb0c85928be7283103ce17da00c6d5a7b10";
 const INJECTOR_FILE: &str = "authlib-injector-1.2.8.jar";
 

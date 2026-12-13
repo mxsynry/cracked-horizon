@@ -26,17 +26,27 @@ Choose the archive for your system from [Releases](https://github.com/mxsynry/cr
 
 The launcher and game archives contain Horizon code. Preparing a game needs a compatible copy of the Minecraft files.
 
-## Offline skins, cosmetics, and servers
+## Offline profiles and looks
 
-- Open the pencil button beside your offline profile. Pick Minecraft, Ely.by, or TLauncher and enter the username that has the desired public skin. Your local name stays the same. Imported PNGs are saved for offline use. The panel also links to Ely.by's editor and SKlauncher's skin tools.
-- Import your own cosmetic JSON files in **Wardrobe → Import local cosmetics**. The preview and the rebuilt Horizon game use the outfit for that offline player. Reimport a slot to change the item. Use **Open local cosmetics folder** to remove an item. Public Shop previews are available to every profile.
-- In **Servers**, turn on **Allow offline players**. Keep the whitelist enabled for a private server. Players joining servers with account checks enabled need a valid Minecraft session.
+- Open **Manage accounts** to remove the generated Player profile. Your worlds stay on disk. If you remove your last player, add a name or sign in before playing again.
+- Select an offline profile and go to **Wardrobe → Skins and capes**. Choose from 18 skins and 18 capes, import PNGs or search for a public look by name. Minecraft, Ely.by, Laby.net and TLauncher lookups leave your own username unchanged. Laby.net resolves the current public Minecraft profile. The library keeps imported artwork for reuse across profiles.
+- Pick a slot in **Wardrobe** to preview and equip local cosmetics. All 48 built-in designs are available offline. **Import local cosmetics…** accepts your own [cosmetic JSON files](docs/cosmetics.md). Launch the game again to wear your changes. Purchases in the public Shop stay with their account.
+
+## Playing with friends
+
+In **Home → Multiplayer → Local friends**, save a name and an optional server address. Use **Join** to connect to that address. This list lives on your device. Saving a name sends no invitation and shares no contact details.
+
+To share an offline skin and cape, use **Wardrobe → Skins and capes → Copy look** and send the code to a friend. They can use **Local friends → Paste look** and launch the [rebuilt Horizon game](#build-from-source) with an offline profile. The game matches the exact spelling and capitalization of your offline name on servers that use standard offline UUIDs. It keeps server-supplied skins. Other clients receive no automatic skin updates. Share a new code after changing your look.
+
+The rebuilt game lets a server decide whether to accept an offline player when it requests encryption. A server that requires a verified session can still decline the connection. Select a signed-in account to play on those servers.
 
 ## HorizonX hosting
 
-On Windows and Linux x64, **Servers → Create server** uses the bundled HorizonsX engine. Existing local servers that use the default engine switch on their next start, restart, or update. The launcher keeps each server's settings and world in its existing folder. Custom `engine.path` settings take precedence. macOS and Windows ARM64 use the Horizon engine.
+On Windows x64 and Linux x64, **HorizonX → Create server** uses the bundled HorizonsX engine. Existing local servers using the default engine switch on their next start, restart or update. The launcher keeps each server's settings and world in its existing folder. Custom `engine.path` settings take precedence. macOS and Windows ARM64 use the Horizon engine.
 
-For HorizonX's plugin manager and Playit tools, go to **Servers → Open installed HorizonX…** and select the full companion archive after extracting it. **Refresh server list** shows the companion's local join buttons and Playit addresses. [HorizonX releases](https://github.com/SaphirePay/HorizonX/releases)
+- To host for offline profiles, enable **Allow offline players**. Use **Local friends → Add to allowlist** on a local server. Offline names can be impersonated, so keep the server on a trusted network.
+- If the engine is missing, choose **Install engine…** and select the extracted [HorizonX 0.3.5 release](https://github.com/SaphirePay/HorizonX/releases). The launcher verifies the engine before installing it.
+- For plugins and Playit tools, use **HorizonX app → Open installed HorizonX…** to choose the extracted companion. **Refresh server list** shows its local join buttons and Playit addresses.
 
 ## Android, iPhone and iPad
 
@@ -56,7 +66,14 @@ Run `cargo build --release --locked --manifest-path launcher/Cargo.toml` to buil
 
 **launcher compile** builds all five desktop targets plus Android and iOS. A qualifying push to `main` or a `launcher-v*` tag creates or updates a draft release after all seven builds pass. You can also run the workflow manually on `main` with **Create a draft GitHub release** enabled. [Launcher compile](https://github.com/mxsynry/cracked-horizon/actions/workflows/launcher-compile.yml)
 
-The [Horizon game build workflow](https://github.com/mxsynry/cracked-horizon/actions/workflows/offline-game-build.yml) builds the game itself for a selected platform. Install the current official Nightly in Versions first, then import this workflow's game archive using **Import a game build** in Versions. The import uses that Nightly's preparer and installs the rebuilt game as its own version. Use the game archive from your own build or a source you trust.
+### Install the native game changes on desktop
+
+The launcher and the game are separate downloads. Encrypted guest logins and shared friend looks need the game from this fork.
+
+1. Run [Horizon game build](https://github.com/mxsynry/cracked-horizon/actions/workflows/offline-game-build.yml) on the same revision as the launcher. Choose your desktop platform and download its `Horizon-Offline-Game` artifact. The inner archive includes `SOURCE-COMMIT` with the Git revision.
+2. In **Versions**, install and select the current compatible official Nightly for its preparer and resources.
+3. Choose **Import a game build…** and select the downloaded game archive. The launcher accepts the outer Actions ZIP. Only import builds from trusted sources.
+4. Select the **Imported** build for the instance you play. An instance pinned to the official Nightly continues to run the official game.
 
 [Launcher commands](docs/launcher-commands.md) · [Server hosting](docs/hosting.md) · [Cosmetic JSON format](docs/cosmetics.md) · [Developer docs](docs/README.md)
 

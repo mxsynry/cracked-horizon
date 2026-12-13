@@ -1,5 +1,7 @@
 //! Settings > Account's local skin panel (`horizon_launcher::skins`): the front of the skin and
 //! cape, chosen from local PNGs or a public skin profile, and the model.
+#[path = "skin_catalog.rs"]
+mod skin_catalog;
 use super::*;
 use crate::servers_page::Field;
 use gpui::RenderImage;
@@ -18,6 +20,7 @@ pub(super) struct SkinPanel {
     seen: Option<(f32, Preview, Preview)>,
     /// What the last choice did, or why not.
     note: Option<Result<String, String>>,
+    browser: skin_catalog::Browser,
     provider: Provider,
     lookup: Option<u64>,
 }
@@ -33,6 +36,7 @@ impl Launcher {
                 self.servers.text(Field::SkinUsername).set(name.clone());
                 Some(SkinPanel {
                     name,
+                    browser: skin_catalog::Browser::load(),
                     ..SkinPanel::default()
                 })
             }
@@ -55,8 +59,11 @@ impl Launcher {
         self.accounts = accounts;
         if let Some(p) = &mut self.skin {
             p.seen = None;
+            p.lookup = None;
         }
+        self.profile_heads.invalidate(&name);
         self.load_profile_heads();
+        self.refresh_local_appearance(&name);
         Ok(())
     }
 
@@ -99,7 +106,12 @@ impl Launcher {
             self.save_look(|l| match cape {
                 false => l.skin = true,
                 true => l.cape = true,
-            })
+            })?;
+            self.archive_look(
+                path.file_stem().and_then(|s| s.to_str()).unwrap_or(&name),
+                !cape,
+                cape,
+            )
         });
         if let Some(p) = &mut self.skin {
             let said = match cape {
@@ -125,6 +137,7 @@ impl Launcher {
         } else {
             username
         };
+        let source = username.clone();
         panel.lookup = Some(lookup);
         panel.note = None;
         let task = cx
@@ -148,8 +161,9 @@ impl Launcher {
                     let look =
                         skins::keep_remote(&skins::dir(), &name, &remote, &accounts.look(&name))?;
                     this.save_look(|saved| *saved = look)?;
+                    this.archive_look(&source, remote.has_skin(), remote.has_cape())?;
                     Ok(trf(
-                        "Imported a {provider} skin for {name}.",
+                        "Imported a {provider} look for {name}.",
                         &[("provider", provider.name()), ("name", &name)],
                     ))
                 });
@@ -267,6 +281,7 @@ impl Launcher {
             &[
                 (Provider::Ely, "Ely.by"),
                 (Provider::Minecraft, "Minecraft"),
+                (Provider::Laby, Provider::Laby.name()),
                 (Provider::TLauncher, "TLauncher"),
             ],
             provider,
@@ -289,6 +304,7 @@ impl Launcher {
                 match provider {
                     Provider::Ely => "Find on Ely.by",
                     Provider::Minecraft => "Find on Minecraft",
+                    Provider::Laby => "Find on Laby.net",
                     Provider::TLauncher => "Find on TLauncher",
                 }
             },
@@ -326,6 +342,25 @@ impl Launcher {
         ));
         if look.cape {
             cape_buttons = cape_buttons.child(drop("cape-remove", "No cape", true, cx));
+        }
+        if look.skin || look.cape {
+            let player = name.clone();
+            let share = button("skin-share", "Copy look", Kind::Secondary, &t);
+            cape_buttons = cape_buttons.child(share.on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    let code = horizon_launcher::local_friends::share(&this.accounts, &player);
+                    let result = code.map(|code| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
+                        #[cfg(target_os = "linux")]
+                        sync_system_clipboard(code);
+                        tr("Copied your name, skin and cape. Your friend can use Paste look under Local friends.").to_string()
+                    });
+                    if let Some(panel) = this.skin.as_mut() {
+                        panel.note = Some(result);
+                    }
+                    cx.notify();
+                },
+            )));
         }
         let note = self.skin.as_ref().and_then(|p| p.note.clone());
         Some(
@@ -367,12 +402,13 @@ impl Launcher {
                                 })),
                         ),
                 )
+                .children(self.skin_catalog(cx))
                 .child(
                     text(theme::CAPTION)
                         .text_color(t.muted)
                         .line_height(px(16.))
                         .child(tr(
-                            "Import a public skin by username or choose a downloaded PNG. Your offline name stays the same.",
+                            "Choose a look to equip it. Imported PNGs stay in your library. Local looks appear in Horizon on this device after launch.",
                         )),
                 ),
         )
@@ -387,5 +423,7 @@ fn can_edit_look(accounts: &Accounts, name: &str) -> bool {
         || accounts.selected().is_some_and(|account| {
             account.is_local_microsoft() && account.name.eq_ignore_ascii_case(name)
         })
-        || account::game_offline_name().is_ok_and(|kept| kept.eq_ignore_ascii_case(name))
+        || accounts
+            .generated_name()
+            .is_some_and(|kept| kept.eq_ignore_ascii_case(name))
 }

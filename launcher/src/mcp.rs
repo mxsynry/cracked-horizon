@@ -119,10 +119,13 @@ impl Session {
                 let tag = instance.resolve_version(arg_str(args, "version"))?;
                 let mut cmd = backend::client(&tag)?;
                 let accounts = account::Accounts::load();
+                if !accounts.has_player() {
+                    return Err("Add a player in Accounts first.".into());
+                }
                 if let Some(name) = accounts
                     .name_arg()
                     .map(str::to_owned)
-                    .or_else(|| account::game_offline_name().ok())
+                    .or_else(|| accounts.generated_name())
                 {
                     cmd.arg("--name").arg(name);
                 }

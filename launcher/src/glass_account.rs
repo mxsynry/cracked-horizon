@@ -59,6 +59,10 @@ impl Launcher {
                 name.clone(),
                 (Tone::Off, tr("Offline · single player and LAN worlds")),
             ),
+            Player::GameName if !self.accounts.has_player() => (
+                tr("Add account").into(),
+                (Tone::Off, tr("Add an offline name below or sign in.")),
+            ),
             Player::GameName => (
                 self.offline_name.clone().unwrap_or_else(|| "Player".into()),
                 (Tone::Off, tr("Offline · single player and LAN worlds")),
@@ -170,9 +174,22 @@ impl Launcher {
                         cx.listener(|this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             match instances::new_player_name() {
-                                Ok(name) => this.offline_name = Some(name),
+                                Ok(name) => {
+                                    this.offline_name = Some(name);
+                                    this.skin = None;
+                                    this.load_profile_heads();
+                                }
                                 Err(e) => this.sign_in_state = Some(SignInState::Done(Err(e))),
                             }
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.chip_icon(
+                        "game-name-forget".into(),
+                        "cancel-01",
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.forget_game_name();
                             cx.notify();
                         }),
                     )),

@@ -213,3 +213,36 @@ fn a_remote_skin_is_validated_before_replacing_the_saved_one() {
         32
     );
 }
+
+#[test]
+fn hd_textures_and_unavailable_optional_capes_do_not_break_skins() {
+    let large = image::RgbaImage::from_pixel(128, 128, image::Rgba([21, 35, 83, 255]));
+    let scaled = normalise_png(png(&large), false).unwrap();
+    assert_eq!(read_skin(&scaled).unwrap().dimensions(), (64, 64));
+    assert!(normalise_png(png(&large), true).is_err());
+    let profile = serde_json::json!({
+        "SKIN":{"url":"http://textures.minecraft.net/texture/abcdef"},
+        "CAPE":{"url":"http://example.org/bad"}
+    });
+    let (skin, cape) = textures(&profile, Provider::Laby).unwrap();
+    assert_eq!(
+        skin.unwrap().0,
+        "https://textures.minecraft.net/texture/abcdef"
+    );
+    assert!(cape.is_none());
+    assert!(texture_url("http://ely.by/storage/skins/abc.png", Provider::Laby, false).is_err());
+}
+
+#[test]
+#[ignore = "contacts live public profile services"]
+fn public_skin_lookups() {
+    for (provider, name) in [
+        (Provider::Ely, "ErIcKSkrauch"),
+        (Provider::Ely, "erickskrauch"),
+        (Provider::Laby, "Notch"),
+        (Provider::Minecraft, "Notch"),
+    ] {
+        let look = fetch(provider, name).unwrap_or_else(|error| panic!("{provider:?}: {error}"));
+        assert!(look.skin.is_some());
+    }
+}

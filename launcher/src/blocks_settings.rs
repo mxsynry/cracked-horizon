@@ -655,7 +655,7 @@ impl Launcher {
             let plays = selected.as_ref() == Some(&a.uuid);
             let uuid = a.uuid.clone();
             let mut actions = div().flex().gap(px(4.));
-            if plays {
+            if plays && !self.accounts.game_name_removed {
                 actions = actions.child(
                     button(format!("offline-{i}"), "Play offline", Kind::Ghost, &t).on_click(
                         cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -664,7 +664,7 @@ impl Launcher {
                         }),
                     ),
                 );
-            } else {
+            } else if !plays {
                 let uuid = uuid.clone();
                 actions = actions.child(
                     button(format!("select-{i}"), "Play as", Kind::Secondary, &t).on_click(
@@ -754,7 +754,14 @@ impl Launcher {
             });
             n += 1;
             rows = rows.child(account_row(
-                Some(self.profile_heads.draw(Some(&a.uuid), 32., self.scale, &t)),
+                Some(self.profile_heads.draw(
+                    Some(
+                        &self.player_head_key(&account::Player::Microsoft(a.uuid.clone()), &a.name),
+                    ),
+                    32.,
+                    self.scale,
+                    &t,
+                )),
                 a.name.clone(),
                 Some(
                     div()

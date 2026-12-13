@@ -203,7 +203,17 @@ impl Launcher {
                 cx.notify();
             }),
         ));
-        let mut section = div().flex().flex_col().gap(px(8.));
+        let actions = actions.child(tab_action("horizonx-host", "HorizonX", &t).on_click(
+            cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.go(Page::Servers);
+                cx.notify();
+            }),
+        ));
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(self.friends_panel(cx));
         if let Some(e) = self.multiplayer.error.clone() {
             section = section.child(notice(e, &t));
         }

@@ -19,7 +19,7 @@ use gpui::RenderImage;
 use horizon_cosmetics::prefs::{self, Others, Prefs};
 use horizon_cosmetics::{Item, Slot, Texture};
 use horizon_launcher::wardrobe::{
-    Catalogue, Change, Claim, ClaimState, Error, Me, Saved, Service, Session,
+    local, Catalogue, Change, Claim, ClaimState, Error, Me, Saved, Service, Session,
 };
 use horizon_theme::glass::{fill, ink, radius};
 use servers_page::Field;
@@ -70,6 +70,7 @@ pub(super) struct Wardrobe {
     deferred: Vec<Change>,
     items: HashMap<String, Arc<Item>>,
     local_items: horizon_cosmetics::Worn,
+    styles: Vec<local::Style>,
     session: Option<Arc<Session>>,
     /// The skin and whether its arms are slim.
     skin: Option<(Arc<Texture>, bool)>,
@@ -85,6 +86,25 @@ pub(super) struct Wardrobe {
     /// The pointer turns the view (pressed in it, not let go yet).
     dragging: bool,
     toast: Option<(String, Instant)>,
+}
+
+impl Wardrobe {
+    fn local_preview(&self, slot: &str) -> Option<&Arc<Item>> {
+        if let Some((hovered, id)) = &self.hover {
+            if *hovered == slot {
+                return self
+                    .styles
+                    .iter()
+                    .find(|s| {
+                        Some(&s.item.id) == id.as_ref() && local::slot_name(s.item.slot) == slot
+                    })
+                    .map(|s| &s.item);
+            }
+        }
+        self.local_items
+            .iter()
+            .find(|i| local::slot_name(i.slot) == slot)
+    }
 }
 
 /// What a background trip to the service brings back.
@@ -531,6 +551,24 @@ impl Launcher {
                 .is_some_and(|account| !account.is_local_microsoft())
     }
 
+    pub(super) fn refresh_local_appearance(&mut self, name: &str) {
+        if self.wardrobe_can_sync() {
+            return;
+        }
+        let Some(account) = self
+            .wardrobe_account()
+            .filter(|a| a.name.eq_ignore_ascii_case(name))
+        else {
+            return;
+        };
+        let current = local_skin(&account.name, &self.accounts.look(name))
+            .or_else(|| skin(&account, &self.game_resources()));
+        if let Some(w) = self.wardrobe.as_mut().filter(|w| w.uuid == account.uuid) {
+            w.skin = current;
+            w.shown = None;
+        }
+    }
+
     /// On every visit: show the player's kept outfit, then fetch the public catalogue and sync a
     /// verified Microsoft account when one is selected.
     pub(super) fn open_wardrobe(&mut self, cx: &mut Context<Self>) {
@@ -574,6 +612,11 @@ impl Launcher {
             saved: saved.clone(),
             deferred: Vec::new(),
             items: keep.map(|w| w.items).unwrap_or_default(),
+            styles: if authenticated {
+                Vec::new()
+            } else {
+                local::collection(&horizon_launcher::wardrobe::local_outfit_dir(&account.name))
+            },
             local_items: if authenticated {
                 Default::default()
             } else {
@@ -604,7 +647,7 @@ impl Launcher {
             trip.result = refresh(&service, &account, authenticated, &mut trip);
             // The account's own skin may have reached the profile heads' cache meanwhile (its
             // first download runs at start, beside this).
-            (trip, own_skin.or_else(|| skin(&account, &resources)))
+            (trip, authenticated.then(|| skin(&account, &resources)))
         });
         cx.spawn(async move |this, cx| {
             let (trip, skin) = task.await;
@@ -612,7 +655,7 @@ impl Launcher {
                 if this.wardrobe.as_ref().is_none_or(|w| w.uuid != trip.uuid) {
                     return;
                 }
-                if let Some(w) = this.wardrobe.as_mut() {
+                if let (Some(w), Some(skin)) = (this.wardrobe.as_mut(), skin) {
                     if !same_skin(&w.skin, &skin) {
                         w.skin = skin;
                     }
@@ -634,6 +677,7 @@ impl Launcher {
         match self.accounts.player() {
             account::Player::Microsoft(_) => self.accounts.selected().cloned(),
             account::Player::Offline(name) => Some(local_account(&name)),
+            account::Player::GameName if self.accounts.game_name_removed => None,
             account::Player::GameName => account::game_offline_name()
                 .map(|name| local_account(&name))
                 .map_err(|error| {
@@ -1001,6 +1045,7 @@ impl Launcher {
                 .map(|i| (i.id.clone(), Arc::new(i)))
                 .collect(),
             local_items: Default::default(),
+            styles: Vec::new(),
             session: (state != "empty")
                 .then(|| Arc::new(Session::preview(&account.uuid, &account.name))),
             // `HORIZON_COSMETICS_SKIN=<png>`: a skin to wear.
@@ -1042,14 +1087,13 @@ impl Launcher {
             .filter(|item| item.slot != Slot::NameTag)
             .cloned()
             .collect();
-        for item in w
-            .local_items
-            .iter()
-            .filter(|item| !matches!(item.slot, Slot::NameTag | Slot::Emote))
-        {
-            if !items.iter().any(|worn| worn.slot == item.slot) {
-                items.push(item.clone());
-            }
+        if !w.styles.is_empty() {
+            items = SLOTS
+                .iter()
+                .filter_map(|(slot, _)| w.local_preview(slot))
+                .filter(|item| item.slot != Slot::NameTag)
+                .cloned()
+                .collect();
         }
         let outfit = Outfit { skin, slim, items };
         if w.shown.as_ref() != Some(&outfit) {
@@ -1066,6 +1110,35 @@ impl Launcher {
         let t = &item.texture;
         let texels: Vec<[u8; 4]> = t.rgba.as_chunks::<4>().0.to_vec();
         art::bake(&texels, t.width as usize, t.height as usize, 2., scale)
+    }
+
+    fn equip_local_style(&mut self, slot: &str, choice: Option<usize>) {
+        let Some(account) = self
+            .wardrobe_account()
+            .filter(|_| !self.wardrobe_can_sync())
+        else {
+            return;
+        };
+        let Some(w) = self.wardrobe.as_mut().filter(|w| w.uuid == account.uuid) else {
+            return;
+        };
+        let dir = horizon_launcher::wardrobe::local_outfit_dir(&account.name);
+        let chosen = choice.and_then(|index| w.styles.get(index));
+        if choice.is_some() && chosen.is_none() {
+            return;
+        }
+        let result = local::equip(&dir, slot, chosen);
+        let message = match result {
+            Ok(()) => {
+                w.local_items = horizon_cosmetics::local::outfit(&dir);
+                w.styles = local::collection(&dir);
+                w.shown = None;
+                w.hover = None;
+                tr("Outfit saved. Launch Horizon to wear it in game.").to_string()
+            }
+            Err(error) => error,
+        };
+        w.toast = Some((message, Instant::now()));
     }
 
     fn choose_local_cosmetics(&mut self, cx: &mut Context<Self>) {
@@ -1086,7 +1159,7 @@ impl Launcher {
                 return;
             };
             let uuid = account.uuid;
-            let (items, errors) = cx
+            let (items, styles, errors) = cx
                 .background_executor()
                 .spawn(async move {
                     let errors: Vec<_> = paths
@@ -1100,12 +1173,21 @@ impl Launcher {
                     let items = horizon_cosmetics::local::outfit(
                         &horizon_launcher::wardrobe::local_outfit_dir(&account.name),
                     );
-                    (items, errors)
+                    (
+                        items,
+                        local::collection(&horizon_launcher::wardrobe::local_outfit_dir(
+                            &account.name,
+                        )),
+                        errors,
+                    )
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(w) = this.wardrobe.as_mut().filter(|w| w.uuid == uuid) {
                     w.local_items = items;
+                    w.styles = styles;
+                    w.hover = None;
+                    w.shown = None;
                     w.toast = Some((
                         if errors.is_empty() {
                             tr("Local cosmetics saved. They appear next time you launch Horizon.")
@@ -1129,19 +1211,20 @@ impl Launcher {
             self.open_wardrobe(cx);
         }
         // An account that owns nothing finds the link in the empty state instead of the header.
-        let owns_nothing = self
-            .wardrobe
-            .as_ref()
-            .filter(|w| matches!(w.status, Status::Loading | Status::Ready))
-            .and_then(|w| w.saved.me.as_ref())
-            .is_some_and(|me| me.owned.is_empty());
+        let owns_nothing = self.wardrobe_can_sync()
+            && self
+                .wardrobe
+                .as_ref()
+                .filter(|w| matches!(w.status, Status::Loading | Status::Ready))
+                .and_then(|w| w.saved.me.as_ref())
+                .is_some_and(|me| me.owned.is_empty());
         let header = page_header(
             "Wardrobe",
             if self.wardrobe_can_sync() {
                 "What you wear in every Horizon world and server. Changes reach other players the next \
                  time they see you."
             } else {
-                "Your local outfit and cosmetic settings. Browse the Shop to try more looks."
+                "All local styles are available. Hover to preview, then choose an item to wear on this device."
             },
             &t,
         );
@@ -1165,6 +1248,31 @@ impl Launcher {
                 )
             });
         let page = div().flex().flex_col().gap(px(24.)).child(header);
+        let mut page = page;
+        if !self.wardrobe_can_sync() {
+            if let Some(player) = self.wardrobe_account() {
+                let name = player.name;
+                let open = self.skin.as_ref().is_some_and(|p| p.name == name);
+                let toggle = button(
+                    "wardrobe-looks",
+                    if open {
+                        "Close skins and capes"
+                    } else {
+                        "Skins and capes"
+                    },
+                    Kind::Primary,
+                    &t,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.open_skin(name.clone());
+                    cx.notify();
+                }));
+                page = page.child(div().flex().child(toggle));
+                if open {
+                    page = page.children(self.skin_panel(cx));
+                }
+            }
+        }
         let viewer = self.wardrobe_dress(cx);
         let search = self
             .field(Field::WardrobeSearch, tr("Search your cosmetics"), 280., cx)
@@ -1240,6 +1348,7 @@ impl Launcher {
                     .child(div().flex_1().child(skeleton(viewer::H + 80.))),
             );
         };
+        let local_only = !self.wardrobe_can_sync() && !w.styles.is_empty();
         let lang = game_language();
         let entries = w
             .saved
@@ -1265,10 +1374,24 @@ impl Launcher {
             let owns = entries
                 .iter()
                 .any(|e| e.slot == slot && me.owned.contains(&e.id));
-            let under = match me.equipped.get(slot) {
-                Some(id) => name_of(id),
-                None if owns => tr("Nothing equipped").into(),
-                None => tr("None owned yet").into(),
+            let under = if local_only {
+                w.local_items
+                    .iter()
+                    .find(|i| local::slot_name(i.slot) == slot)
+                    .map(|i| {
+                        w.styles
+                            .iter()
+                            .find(|s| s.item.id == i.id)
+                            .map(|s| s.label.clone())
+                            .unwrap_or_else(|| i.id.replace('_', " "))
+                    })
+                    .unwrap_or_else(|| tr("Nothing equipped").to_string())
+            } else {
+                match me.equipped.get(slot) {
+                    Some(id) => name_of(id),
+                    None if owns => tr("Nothing equipped").into(),
+                    None => tr("None owned yet").into(),
+                }
             };
             let chosen = w.slot == slot;
             slots = slots.child(
@@ -1293,10 +1416,13 @@ impl Launcher {
             );
         }
         // The player, with the name tag style over the head.
-        let tag_id = me.equipped.get("name_tag");
-        let tag = tag_id
-            .and_then(|id| w.items.get(id))
-            .filter(|i| i.tag.is_some());
+        let tag = if local_only {
+            w.local_preview("name_tag")
+        } else {
+            me.equipped.get("name_tag").and_then(|id| w.items.get(id))
+        }
+        .filter(|i| i.tag.is_some());
+        let tag_id = tag.map(|i| &i.id);
         let line = tag
             .and_then(|i| i.tag)
             .map(|g| gpui::rgb(u32::from_be_bytes([0, g.line[0], g.line[1], g.line[2]])));
@@ -1411,7 +1537,14 @@ impl Launcher {
         let slot = w.slot;
         let label = SLOTS.iter().find(|(s, _)| *s == slot).map_or("", |s| s.1);
         let founder = &me.claim.items;
-        let wearing = me.equipped.get(slot).cloned();
+        let wearing = if local_only {
+            w.local_items
+                .iter()
+                .find(|i| local::slot_name(i.slot) == slot)
+                .map(|i| i.id.clone())
+        } else {
+            me.equipped.get(slot).cloned()
+        };
         let mut cards = div().flex().flex_wrap().gap(px(8.));
         let card = |id: SharedString, title: String, under: String, on: bool| {
             let look = ui::look();
@@ -1452,6 +1585,11 @@ impl Launcher {
             )
             .on_hover(Self::wardrobe_try_on(slot, None, cx))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if local_only {
+                    this.equip_local_style(slot, None);
+                    cx.notify();
+                    return;
+                }
                 this.wardrobe_change(
                     Change::Equip {
                         slot: slot.into(),
@@ -1465,7 +1603,54 @@ impl Launcher {
         cards = cards.children(nothing);
         let slot_label = |s: &str| SLOTS.iter().find(|(id, _)| *id == s).map(|x| (x.0, x.1));
         let mut found = 0;
-        for e in entries.iter().filter(|e| me.owned.contains(&e.id)) {
+        if local_only {
+            for (index, style) in w.styles.iter().enumerate() {
+                let slot = local::slot_name(style.item.slot);
+                let Some((_, title)) = slot_label(slot) else {
+                    continue;
+                };
+                if searching {
+                    if !style.label.to_lowercase().contains(&query)
+                        && !tr(title).to_lowercase().contains(&query)
+                    {
+                        continue;
+                    }
+                } else if slot != w.slot {
+                    continue;
+                }
+                found += 1;
+                let on = w
+                    .local_items
+                    .iter()
+                    .any(|i| i.id == style.item.id && i.slot == style.item.slot);
+                let detail = if on {
+                    tr("Equipped")
+                } else if searching {
+                    tr(title)
+                } else {
+                    tr("Equip")
+                };
+                cards = cards.child(
+                    card(
+                        format!("style-{index}").into(),
+                        style.label.clone(),
+                        detail.to_owned(),
+                        on,
+                    )
+                    .on_hover(Self::wardrobe_try_on(slot, Some(style.item.id.clone()), cx))
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.equip_local_style(slot, Some(index));
+                            cx.notify();
+                        },
+                    )),
+                );
+            }
+        }
+        for e in entries
+            .iter()
+            .filter(|e| !local_only && me.owned.contains(&e.id))
+        {
             let Some((slot, slot_name)) = slot_label(&e.slot) else {
                 continue;
             };
@@ -1525,9 +1710,10 @@ impl Launcher {
                 }),
             )
             .when(searching && found == 0, |d| {
-                d.child(ui::text(13., FontWeight::NORMAL, ink::NOTE).child(tr(
-                    "Nothing you own matches. Try another word, or look in the shop.",
-                )))
+                d.child(
+                    ui::text(13., FontWeight::NORMAL, ink::NOTE)
+                        .child(tr("No matching cosmetics. Try another word.")),
+                )
             })
             .child(cards);
         let page = page
@@ -1608,6 +1794,9 @@ impl Launcher {
 
     /// Over the page: offline, a failure, or an account that owns nothing yet.
     fn wardrobe_banner(&self, w: &Wardrobe, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.wardrobe_can_sync() && !w.styles.is_empty() {
+            return None;
+        }
         let t = self.theme;
         let row = |said: String| {
             glass::plate(radius::PANEL)
@@ -1755,7 +1944,11 @@ impl Launcher {
                     "wardrobe-mine",
                     visible,
                     "Show my cosmetics",
-                    "Off: everyone sees you without them.",
+                    if self.wardrobe_can_sync() {
+                        "Off: everyone sees you without them."
+                    } else {
+                        "Draw your local outfit on this device."
+                    },
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.wardrobe_change(Change::Visible(!visible), cx);

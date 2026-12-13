@@ -37,52 +37,106 @@ impl File<'_> {
     }
 }
 
-/// Installs the bundled default in the server runtime and records it for subsequent
-/// supervisor starts, including background services. An explicit engine wins.
-pub(super) fn configure_default(dir: &Path) -> Result<(), Problem> {
-    if !crate::horizonx::SUPPORTED {
-        return Ok(());
+fn package() -> Result<Package<'static>, Problem> {
+    serde_json::from_str(include_str!("../../../packaging/horizonx/engine.json"))
+        .map_err(|error| Problem::plain(error.to_string()))
+}
+
+fn files<'a>(package: &'a Package<'static>) -> Option<&'a [File<'static>]> {
+    if !crate::horizonx::SUPPORTED || package.minecraft != GAME_VERSION {
+        return None;
     }
-    let exe = std::env::current_exe().map_err(|error| Problem::plain(error.to_string()))?;
-    let Some(bundle) = exe.parent().map(|parent| parent.join(BUNDLE)) else {
-        return Ok(());
-    };
-    if !bundle.is_dir() {
-        return Ok(());
-    }
-    let package: Package =
-        serde_json::from_str(include_str!("../../../packaging/horizonx/engine.json"))
-            .map_err(|error| Problem::plain(error.to_string()))?;
     let platform = if cfg!(windows) {
         "windows-x64"
     } else {
         "linux-x64"
     };
-    let Some(files) = package
-        .platforms
-        .get(platform)
-        .filter(|_| package.minecraft == GAME_VERSION)
-    else {
+    package.platforms.get(platform).map(Vec::as_slice)
+}
+
+fn bundled() -> Option<PathBuf> {
+    let path = std::env::current_exe().ok()?.parent()?.join(BUNDLE);
+    path.join(ENGINE).is_file().then_some(path)
+}
+
+pub fn available() -> bool {
+    if !crate::horizonx::SUPPORTED {
+        return false;
+    }
+    let Ok(package) = package() else { return false };
+    files(&package).is_some()
+        && (bundled().is_some()
+            || runtime_root()
+                .join(BUNDLE)
+                .join(package.revision)
+                .join(ENGINE)
+                .is_file())
+}
+
+pub fn managed(path: &str) -> bool {
+    let Ok(root) = std::path::absolute(runtime_root()) else {
+        return false;
+    };
+    let path = Path::new(path);
+    path.file_name() == Some(std::ffi::OsStr::new(ENGINE))
+        && path.parent().and_then(Path::parent) == Some(root.join(BUNDLE).as_path())
+}
+
+/// Verify and install only the pinned engine from an extracted HorizonX release. Do not
+/// start the companion application or change a server's explicitly configured executable.
+pub fn import(root: &Path) -> Result<(), Problem> {
+    let package = package()?;
+    let files = files(&package)
+        .ok_or_else(|| Problem::plain(tr("No HorizonX engine is published for this platform.")))?;
+    let bundle = ["", "linux", "programs", "programs/linux"]
+        .into_iter()
+        .map(|base| root.join(base).join(BUNDLE))
+        .chain(std::iter::once(root.to_owned()))
+        .find(|dir| files.iter().all(|file| dir.join(file.name()).is_file()))
+        .ok_or_else(|| {
+            Problem::plain(tr(
+                "Choose an extracted HorizonX release with its engine files.",
+            ))
+        })?;
+    let runtime = std::path::absolute(runtime_root()).map_err(|e| Problem::plain(e.to_string()))?;
+    install(&runtime, &bundle, package.revision, files).map_err(Problem::plain)?;
+    Ok(())
+}
+
+/// Configure before both supervised and direct starts. Keep custom engines intact.
+pub fn configure_default(dir: &Path) -> Result<(), Problem> {
+    if !crate::horizonx::SUPPORTED {
+        return Ok(());
+    }
+    let package = package()?;
+    let Some(files) = files(&package) else {
         return Ok(());
     };
-    let config = Config::load(dir).map_err(Problem::plain)?;
-    let runtime =
-        std::path::absolute(runtime_root()).map_err(|error| Problem::plain(error.to_string()))?;
+    let runtime = std::path::absolute(runtime_root()).map_err(|e| Problem::plain(e.to_string()))?;
     let managed = runtime.join(BUNDLE);
     let selected = managed.join(package.revision).join(ENGINE);
+    let bundle = bundled();
+    if !selected.is_file() && bundle.is_none() {
+        return Ok(());
+    }
+    let config = Config::load(dir).map_err(Problem::plain)?;
     if !should_select(&config.engine.path, &managed, &selected) {
         return Ok(());
     }
-    let installed = install(&runtime, &bundle, package.revision, files).map_err(|error| {
-        Problem::plain(trf(
-            "Couldn't install the HorizonsX server engine. {error}",
-            &[("error", &error)],
-        ))
-    })?;
-    let installed = installed
+    let installed = if let Some(bundle) = bundle {
+        install(&runtime, &bundle, package.revision, files).map_err(|error| {
+            Problem::plain(trf(
+                "Couldn't install the HorizonX server engine. {error}",
+                &[("error", &error)],
+            ))
+        })?
+    } else {
+        selected
+    };
+    let path = installed
         .to_str()
-        .ok_or_else(|| Problem::plain(tr("The HorizonsX engine path must be valid UTF-8.")))?;
-    set_config(dir, &[("engine.path", installed.to_owned())])?;
+        .ok_or_else(|| Problem::plain(tr("The HorizonX engine path must be valid UTF-8.")))?;
+    set_config(dir, &[("engine.path", path.to_owned())])?;
     Ok(())
 }
 
@@ -132,6 +186,14 @@ fn install(
                 ));
             }
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(
+                staging.path().join(ENGINE),
+                fs::Permissions::from_mode(0o755),
+            )?;
+        }
         // The supervisor finds the same prepared files when it starts the engine as a service.
         let local = staging.path().join(".local");
         let shared = runtime.join("game-files/horizon-client");
@@ -152,6 +214,24 @@ fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejected_import_does_not_publish_an_engine() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("runtime");
+        fs::write(root.path().join(ENGINE), b"wrong engine").unwrap();
+        assert!(install(
+            &runtime,
+            root.path(),
+            "abc",
+            &[File {
+                path: ENGINE,
+                sha256: "bad"
+            }]
+        )
+        .is_err());
+        assert!(!runtime.join(BUNDLE).join("abc").exists());
+    }
 
     #[test]
     fn default_engine_resolves_prepared_files_and_keeps_custom_engines() {

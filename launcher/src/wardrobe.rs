@@ -29,20 +29,10 @@ pub fn local_outfit_dir(name: &str) -> PathBuf {
         .join(format!("{id:032x}"))
 }
 
+pub mod local;
+
 pub fn import_local_cosmetic(name: &str, path: &Path) -> Result<String, String> {
-    use std::io::Write;
-    let (item, bytes) = horizon_cosmetics::local::read(path)?;
-    let dir = local_outfit_dir(name);
-    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    let file = match item.slot {
-        horizon_cosmetics::Slot::Emote => format!("emote-{}.json", item.id),
-        slot => format!("{}.json", format!("{slot:?}").to_ascii_lowercase()),
-    };
-    let mut new = tempfile::NamedTempFile::new_in(&dir).map_err(|error| error.to_string())?;
-    new.write_all(&bytes).map_err(|error| error.to_string())?;
-    new.persist(dir.join(file))
-        .map_err(|error| error.error.to_string())?;
-    Ok(item.id)
+    local::import(&local_outfit_dir(name), path)
 }
 
 /// Why a request to the service failed, in words for the player.

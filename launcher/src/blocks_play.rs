@@ -260,27 +260,27 @@ impl Launcher {
             )),
         };
         // The top bar shows who plays. A row points an offline player to account settings.
-        if !t.glass {
-            if self.accounts.selected().is_none() && account::client_id().is_some() {
-                rows = rows.child(index_row(
-                    5,
-                    tr("Playing offline"),
-                    Some(
-                        div()
-                            .child(tr("Online servers need a Microsoft account."))
-                            .into_any_element(),
-                    ),
-                    Some(
-                        button("accounts", "Accounts…", Kind::Ghost, &t)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.go(Page::Settings);
-                                cx.notify();
-                            }))
-                            .into_any_element(),
-                    ),
-                    &t,
-                ));
-            }
+        if !t.glass && self.accounts.selected().is_none() && account::client_id().is_some() {
+            rows = rows.child(index_row(
+                5,
+                tr("Playing offline"),
+                Some(
+                    div()
+                        .child(tr(
+                            "Servers that allow offline players can be joined without signing in.",
+                        ))
+                        .into_any_element(),
+                ),
+                Some(
+                    button("accounts", "Accounts…", Kind::Ghost, &t)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.go(Page::Settings);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+                &t,
+            ));
         }
 
         // The glass look's head (the mockup's `HomeView`) replaces the banner; the preparation's

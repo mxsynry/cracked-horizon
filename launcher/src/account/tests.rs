@@ -3394,3 +3394,25 @@ fn unexpired_token_returning_401_is_refreshed_and_retried() {
         2
     );
 }
+
+#[test]
+fn generated_profile_removal_survives_restart_and_never_resurrects_on_last_logout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("accounts.json");
+    let store = MemoryStore::default();
+    let mut list = Accounts::default();
+    list.add_offline("Rowan").unwrap();
+    list.remove_game_name();
+    assert_eq!(list.name_arg(), Some("Rowan"));
+    list.save_to(&path).unwrap();
+    let mut list = Accounts::load_from(&path);
+    assert_eq!(list.generated_name(), None);
+    list.remove_offline("rowan", tmp.path()).unwrap();
+    assert!(!list.has_player());
+    assert!(list.look_env().is_empty());
+    assert!(list.play_as(&store, Player::GameName).is_err());
+    list.play_as(&store, Player::Offline("Ocean".into()))
+        .unwrap();
+    assert!(list.has_player());
+    assert_eq!(list.name_arg(), Some("Ocean"));
+}

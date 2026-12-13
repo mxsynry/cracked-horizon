@@ -5,8 +5,7 @@ use super::*;
 impl Launcher {
     /// Only an explicit sign-in request covers the window. The data question comes first.
     pub(crate) fn asking_owner(&self) -> bool {
-        (self.owner_screen_open || sign_in_preview())
-            && !self.asking_consent()
+        (self.owner_screen_open || sign_in_preview()) && !self.asking_consent()
     }
 
     /// Opens the screen and starts the sign-in on it; a sign-in already under way (its code on

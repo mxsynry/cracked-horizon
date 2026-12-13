@@ -283,6 +283,11 @@ impl Launcher {
     }
 
     pub(super) fn prepare_and_play(&mut self) {
+        if !self.accounts.has_player() {
+            self.client_error = Some(tr("Add a player in Accounts first.").into());
+            self.go(Page::Settings);
+            return;
+        }
         if self.play_blocked_by_migration() {
             return;
         }
@@ -366,6 +371,11 @@ impl Launcher {
     }
 
     pub(crate) fn play(&mut self) {
+        if !self.accounts.has_player() {
+            self.client_error = Some(tr("Add a player in Accounts first.").into());
+            self.go(Page::Settings);
+            return;
+        }
         let id = self
             .selected_instance()
             .map_or(instances::DEFAULT, |i| i.id.as_str());
@@ -543,6 +553,9 @@ impl Launcher {
     /// Whether a server's Join starts the selected instance now: a Java instance too, as Play
     /// would (no game running or starting).
     pub(crate) fn can_join_selected(&self) -> bool {
+        if !self.accounts.has_player() {
+            return false;
+        }
         match self.selected_instance() {
             Some(i) if i.java.is_some() => self.client.is_none() && self.starting_client.is_none(),
             _ => self.can_start_selected(),
@@ -683,6 +696,9 @@ impl Launcher {
         offline.dedup();
         self.profile_heads
             .request(&self.accounts, &offline, resources, &self.tx);
+        for friend in &self.servers.friends {
+            self.profile_heads.add_friend(friend);
+        }
     }
 
     pub(crate) fn begin_auth_job(&mut self, uuid: &str) -> Option<u64> {

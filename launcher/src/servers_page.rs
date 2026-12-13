@@ -12,6 +12,8 @@ use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
+#[path = "friend_panel.rs"]
+mod friend_panel;
 #[path = "glass_server_dialog.rs"]
 mod glass_server_dialog;
 #[path = "glass_servers.rs"]
@@ -55,6 +57,8 @@ pub(super) enum Field {
     AddPlayer,
     OfflineName,
     SkinUsername,
+    FriendName,
+    FriendAddress,
     Motd,
     Port,
     Token,
@@ -271,6 +275,11 @@ pub(super) struct Servers {
     faces: HashMap<String, Option<Vec<[u8; 4]>>>,
     horizonx_servers: Vec<horizon_launcher::horizonx::Server>,
     horizonx_note: Option<String>,
+    show_friends: bool,
+    show_companion: bool,
+    engine_ready: bool,
+    pub(crate) friends: Vec<horizon_launcher::local_friends::Friend>,
+    friend_error: Option<String>,
     tx: Sender<Event>,
     rx: Receiver<Event>,
 }
@@ -278,6 +287,8 @@ pub(super) struct Servers {
 impl Servers {
     pub(super) fn new() -> Self {
         let (tx, rx) = channel();
+        let friends =
+            horizon_launcher::local_friends::read(&horizon_launcher::local_friends::file());
         Self {
             list: Vec::new(),
             loaded: false,
@@ -319,6 +330,11 @@ impl Servers {
             faces: HashMap::new(),
             horizonx_servers: horizon_launcher::horizonx::servers().unwrap_or_default(),
             horizonx_note: None,
+            show_friends: false,
+            show_companion: false,
+            engine_ready: servers::engine::available(),
+            friend_error: friends.as_ref().err().cloned(),
+            friends: friends.unwrap_or_default(),
             tx,
             rx,
         }
@@ -414,7 +430,7 @@ fn own_name(accounts: &Accounts) -> Option<String> {
     accounts
         .name_arg()
         .map(str::to_owned)
-        .or_else(|| account::game_offline_name().ok())
+        .or_else(|| accounts.generated_name())
 }
 
 /// An offline player needs a server that accepts offline sessions by default. Authenticated
@@ -654,6 +670,7 @@ impl Launcher {
                 true
             }
             Event::Done(result) => {
+                s.engine_ready = servers::engine::available();
                 s.busy = None;
                 s.polled = None;
                 match result {
@@ -840,6 +857,7 @@ impl Launcher {
         self.servers.restart_needed.clear();
         let tx = self.tx.clone();
         self.server_job("Starting", move |log| {
+            servers::engine::configure_default(&dir)?;
             if let Some(api) = servers::Api::open(&dir) {
                 if let Ok(status) = api.call("GET", "/api/v1/status", None) {
                     if status["phase"] == "stopped"
@@ -876,6 +894,7 @@ impl Launcher {
         };
         let tx = self.tx.clone();
         self.server_job("Restarting", move |log| {
+            servers::engine::configure_default(&dir)?;
             // The running server's API first; when it can't be reached or refuses, the CLI,
             // whose error is the job's.
             let via_api = servers::Api::open(&dir)
@@ -1296,6 +1315,7 @@ impl Launcher {
                 }
             }
             Field::AddPlayer => self.add_player(),
+            Field::FriendName | Field::FriendAddress => self.save_friend(),
             Field::OfflineName => self.add_offline_name(),
             Field::Motd => {
                 let motd = self.servers.value(Field::Motd).trim().to_string();
@@ -1365,8 +1385,16 @@ impl Launcher {
         );
     }
 
-    /// A player's face, from the default skin their UUID picks (the server knows no other).
+    /// Prefer the same face used by the account switcher when we know this player.
     pub(super) fn head(&mut self, uuid: &str, size: f32) -> Div {
+        if let Some(id) = heads::parse_uuid(uuid) {
+            let key = format!("{id:032x}");
+            if self.profile_heads.contains(&key) {
+                return self
+                    .profile_heads
+                    .draw(Some(&key), size, self.scale, &self.theme);
+            }
+        }
         let resources = servers::game_files(&servers::runtime_root(), "26.3");
         let face = self
             .servers
@@ -1444,7 +1472,7 @@ impl Launcher {
             self.servers.open = None;
         }
         let header = page_header(
-            "Servers",
+            "HorizonX",
             "Host a world for your friends on this computer. Create one, press Start, and give them \
              the address.",
             &t,
@@ -1477,8 +1505,8 @@ impl Launcher {
             .flex_col()
             .gap(px(32.))
             .child(header)
-            .child(actions)
-            .children(self.horizonx_panel(cx));
+            .child(self.horizonx_panel(cx))
+            .child(actions);
         if let Some(p) = self
             .servers
             .problem
@@ -1781,6 +1809,7 @@ impl Launcher {
             .flex()
             .flex_col()
             .gap(px(24.))
+            .child(self.horizonx_panel(cx))
             .child(top)
             .child(buttons);
         if let Some(label) = &busy {

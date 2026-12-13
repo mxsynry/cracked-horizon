@@ -951,20 +951,20 @@ impl Launcher {
             )),
         );
         if custom {
-            actions = actions.child(
-                button("cat-reset", "Remove", Kind::Ghost, &t).on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| {
-                        this.settings.home_cat = None;
-                        this.save_settings();
-                        cx.notify();
-                    },
-                )),
-            );
+            actions = actions.child(button("cat-reset", "Remove", Kind::Ghost, &t).on_click(
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.settings.home_cat = None;
+                    this.save_settings();
+                    cx.notify();
+                }),
+            ));
         }
         let detail = div()
             .flex()
             .flex_col()
-            .child(tr("Show a cropped PNG, JPEG, WebP or animated GIF character on Home."))
+            .child(tr(
+                "Show a cropped PNG, JPEG, WebP or animated GIF character on Home.",
+            ))
             .children(
                 self.cat_error
                     .clone()

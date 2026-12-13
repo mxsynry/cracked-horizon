@@ -1000,7 +1000,7 @@ fn status(send: &ingress::Producer<Event>, text: &str) {
     let _ = send.send(Event::Status(text.to_owned()));
 }
 
-/// Shown when an online-mode server asks a client without an account to authenticate.
+/// Legacy local refusal retained for reconnect classification.
 pub const NOT_SIGNED_IN: &str = "This server is in online mode. Sign in with your Microsoft account in the Horizon launcher to join it.";
 
 /// A translation, or the key itself (Language.getOrDefault).
@@ -1366,21 +1366,16 @@ fn run(
                 let key = RsaPublicKey::from_der(&hello.public_key)
                     .map_err(|err| Reason::plain(format!("Protocol error: {err}")))?;
                 let secret = generate_secret().map_err(e)?;
-                if hello.should_authenticate {
-                    let signed_in = auth.is_some();
-                    let authenticated = auth
-                        .ok_or_else(|| Reason::keyed("horizon.multiplayer.not_signed_in", lang))
-                        .and_then(|account| {
-                            let hash = server_hash(&hello.server_id, &secret, &hello.public_key);
-                            crate::auth::join_server(account, &hash)
-                                .map_err(|error| Reason::login_failure(error, lang))
-                        });
-                    if let Err(reason) = authenticated {
-                        if !continues_after_failed_join(lan, signed_in) {
-                            return Err(reason);
-                        }
-                        log::warn!("Authentication failed: {}", reason.text);
-                    }
+                // Some proxies negotiate encryption with every player, then decide whether
+                // to offer a guest login. An offline player has no session to attest. Keep the
+                // offline UUID sent in Hello and let the server accept it or explain its refusal.
+                if hello.should_authenticate
+                    && let Some(account) = auth
+                {
+                    let hash = server_hash(&hello.server_id, &secret, &hello.public_key);
+                    let joined = crate::auth::join_server(account, &hash)
+                        .map_err(|error| Reason::login_failure(error, lang));
+                    finish_account_join(lan, joined)?;
                 }
                 status(send, &tr(lang, "connect.encrypting"));
                 c.send(
@@ -2562,13 +2557,16 @@ pub fn ping_legacy(address: &str, timeout: Duration) -> Result<LegacyStatus, Str
         .ok_or_else(|| "unexpected legacy reply".to_owned())
 }
 
-/// `ClientHandshakePacketListenerImpl.handleHello`: a failed session join goes
-/// on to encryption only for an entry picked from LAN discovery
-/// (`ServerData.isLan`), and the host decides. A vanilla client always has an
-/// account; Horizon without one never joins anything (Mojang's rules: no play
-/// without an account that owns the game), LAN included.
-fn continues_after_failed_join(lan: bool, signed_in: bool) -> bool {
-    lan && signed_in
+/// A signed-in session failure is final on a public server. LAN discovery follows
+/// the vanilla listener's policy and lets the local host decide.
+fn finish_account_join(lan: bool, joined: Result<(), Reason>) -> Result<(), Reason> {
+    match joined {
+        Err(reason) if lan => {
+            log::warn!("Authentication failed: {}", reason.text);
+            Ok(())
+        }
+        result => result,
+    }
 }
 
 /// Where a LAN game's join leads: only an IP and a port from 1 to 65535 (the
@@ -4489,97 +4487,131 @@ mod tests {
         receive_brand(&payload, &send);
         assert!(events.try_recv_owned().is_err());
     }
-    /// No account never joins; the signed-in rule is compared with the real
-    /// client login listener by test_lan_auth_parity.py.
+    /// Verify both server decisions over an encrypted guest connection. The signed-in
+    /// policy is compared with the client login listener by test_lan_auth_parity.py.
     #[test]
     #[ignore = "daily"]
     fn lan_login_continues_after_authentication_failure() {
         let (root, data) = empty_item_data("lan-auth");
         for lan in [true, false] {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let worker = std::thread::spawn(move || {
-                let (stream, _) = listener.accept().unwrap();
-                // Generous: a debug build's key generation on a busy CI runner takes seconds. A pass
-                // never waits for these.
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(60)))
-                    .unwrap();
-                let mut server = Connection::from_stream(stream).unwrap();
-                server.recv().unwrap(); // intention
-                server.recv().unwrap(); // profile
-                let key = horizon_protocol::rsa::RsaPrivateKey::generate(1024).unwrap();
-                let challenge = vec![1, 2, 3, 4];
-                server
-                    .send(
-                        &login::Clientbound::Hello(login::Hello {
-                            server_id: String::new(),
-                            public_key: key.public_der(),
-                            challenge: challenge.clone(),
-                            should_authenticate: true,
-                        })
-                        .encode(),
-                    )
-                    .unwrap();
-                let Ok((id, body)) = server.recv() else {
-                    return false;
+            for admit in [true, false] {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let (finished, wait) = std::sync::mpsc::channel::<()>();
+                let worker = std::thread::spawn(move || {
+                    let (stream, _) = listener.accept().unwrap();
+                    drop(listener);
+                    // Generous: a debug build's key generation on a busy CI runner takes seconds. A pass
+                    // never waits for these.
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(60)))
+                        .unwrap();
+                    let mut server = Connection::from_stream(stream).unwrap();
+                    server.recv().unwrap(); // intention
+                    let (id, body) = server.recv().unwrap();
+                    let login::Serverbound::Hello(profile) =
+                        login::Serverbound::decode(id, &body).unwrap()
+                    else {
+                        panic!("expected player profile")
+                    };
+                    assert_eq!(profile.name, "Tester");
+                    assert_eq!(profile.uuid, offline_uuid("Tester"));
+                    let key = horizon_protocol::rsa::RsaPrivateKey::generate(1024).unwrap();
+                    let challenge = vec![1, 2, 3, 4];
+                    server
+                        .send(
+                            &login::Clientbound::Hello(login::Hello {
+                                server_id: String::new(),
+                                public_key: key.public_der(),
+                                challenge: challenge.clone(),
+                                should_authenticate: true,
+                            })
+                            .encode(),
+                        )
+                        .unwrap();
+                    let Ok((id, body)) = server.recv() else {
+                        return false;
+                    };
+                    let login::Serverbound::Key(reply) =
+                        login::Serverbound::decode(id, &body).unwrap()
+                    else {
+                        panic!("client did not send encryption reply")
+                    };
+                    assert_eq!(key.decrypt(&reply.challenge).unwrap(), challenge);
+                    let secret: [u8; 16] = key.decrypt(&reply.key).unwrap().try_into().unwrap();
+                    server.enable_encryption(&secret);
+                    if admit {
+                        let accepted = login::Clientbound::LoginFinished(login::LoginFinished {
+                            profile: login::GameProfile {
+                                uuid: profile.uuid,
+                                name: profile.name,
+                                properties: vec![],
+                            },
+                            session: 1,
+                        });
+                        server.send(&accepted.encode()).unwrap();
+                        let (id, payload) = server.recv().unwrap();
+                        assert!(matches!(
+                            login::Serverbound::decode(id, &payload).unwrap(),
+                            login::Serverbound::LoginAcknowledged(_)
+                        ));
+                        server
+                            .send(
+                                &cfg::Clientbound::Disconnect(cfg::Disconnect {
+                                    reason: horizon_core::nbt::Tag::String(
+                                        "Configuration reached".into(),
+                                    ),
+                                })
+                                .encode(),
+                            )
+                            .unwrap();
+                    } else {
+                        let denial = login::Clientbound::Disconnect(login::Disconnect {
+                            reason_json: r#"{"text":"This host requires a verified session"}"#
+                                .into(),
+                        });
+                        server.send(&denial.encode()).unwrap();
+                    }
+                    let _ = wait.recv_timeout(Duration::from_secs(15));
+                    true
+                });
+                let address = format!("127.0.0.1:{port}");
+                let connect = if lan {
+                    Session::connect_lan
+                } else {
+                    Session::connect
                 };
-                let login::Serverbound::Key(reply) = login::Serverbound::decode(id, &body).unwrap()
-                else {
-                    panic!("client did not send encryption reply")
+                let lang = Language::new();
+                let session = connect(
+                    &address,
+                    "Tester",
+                    None,
+                    cfg::ClientInformation::new(8),
+                    Arc::new(lang),
+                    Arc::clone(&data),
+                );
+                let (reason, _credit) = loop {
+                    let (event, credit) = session
+                        .events
+                        .recv_timeout_owned(Duration::from_secs(60))
+                        .unwrap()
+                        .into_parts();
+                    if let Event::Disconnected { reason, .. } = event {
+                        break (reason, credit);
+                    }
                 };
-                assert_eq!(key.decrypt(&reply.challenge).unwrap(), challenge);
-                let secret: [u8; 16] = key.decrypt(&reply.key).unwrap().try_into().unwrap();
-                server.enable_encryption(&secret);
-                server
-                    .send(
-                        &login::Clientbound::Disconnect(login::Disconnect {
-                            reason_json: r#"{"text":"LAN fixture accepted"}"#.into(),
-                        })
-                        .encode(),
-                    )
-                    .unwrap();
-                true
-            });
-            let address = format!("127.0.0.1:{port}");
-            let connect = if lan {
-                Session::connect_lan
-            } else {
-                Session::connect
-            };
-            // The session's language carries Horizon's bundled strings
-            // (`load_language`), so the keyed refusal resolves.
-            let lang: Language = [(
-                "horizon.multiplayer.not_signed_in".to_owned(),
-                NOT_SIGNED_IN.to_owned(),
-            )]
-            .into_iter()
-            .collect();
-            let session = connect(
-                &address,
-                "Tester",
-                None,
-                cfg::ClientInformation::new(8),
-                Arc::new(lang),
-                Arc::clone(&data),
-            );
-            let (reason, _credit) = loop {
-                let (event, credit) = session
-                    .events
-                    .recv_timeout_owned(Duration::from_secs(60))
-                    .unwrap()
-                    .into_parts();
-                if let Event::Disconnected { reason, .. } = event {
-                    break (reason, credit);
-                }
-            };
-            // Without an account nothing joins, LAN or not.
-            let sent_key = worker.join().unwrap();
-            assert!(!sent_key, "lan {lan}: joined without an account");
-            assert_eq!(reason, NOT_SIGNED_IN);
-            // A signed-in account whose join the session service rejects:
-            // the case vanilla's listener is run with.
-            let goes_on = continues_after_failed_join(lan, true);
+                let _ = finished.send(());
+                assert!(worker.join().unwrap(), "missing encryption reply");
+                assert_eq!(
+                    reason,
+                    if admit {
+                        "Configuration reached"
+                    } else {
+                        "This host requires a verified session"
+                    }
+                );
+            }
+            let goes_on = finish_account_join(lan, Err(Reason::plain("invalid session"))).is_ok();
             assert_eq!(goes_on, lan);
             println!(
                 "lan_auth={}:{}:{}",

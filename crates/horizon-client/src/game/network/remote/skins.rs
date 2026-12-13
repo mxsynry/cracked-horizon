@@ -282,15 +282,6 @@ impl Game<'_> {
             }
             capes.insert(local, OFFLINE.into());
         }
-        // PlayerInfo.getSkin: the downloaded skin and its model, else the
-        // profile's default skin (DefaultPlayerSkin.get), slim or wide.
-        let skin_of = |skins: &HashMap<u128, String>, uuid: u128| match skins.get(&uuid) {
-            Some(skin) => (skin.clone(), slim.contains(&uuid)),
-            None => {
-                let skin = horizon_client::tab_list::default_skin(uuid);
-                (skin.to_owned(), skin.contains("/slim/"))
-            }
-        };
         let skins: HashMap<_, _> = resolved.into_iter().collect();
         let Some((level, own)) = self.remote.as_ref().map(|r| {
             (
@@ -302,6 +293,58 @@ impl Game<'_> {
             )
         }) else {
             return;
+        };
+        // Reuse the visible player list and fill only slots the server left empty.
+        #[cfg(feature = "horizon-extras")]
+        let mut skins = skins;
+        #[cfg(feature = "horizon-extras")]
+        if offline && !replay {
+            use std::collections::hash_map::Entry;
+            let shared = super::friend_looks::all();
+            if !shared.is_empty() {
+                for &(_, id) in &level {
+                    if id == local {
+                        continue;
+                    }
+                    let Some(look) = shared.get(&id) else {
+                        continue;
+                    };
+                    if let Entry::Vacant(entry) = skins.entry(id)
+                        && let Some(rgba) = &look.skin
+                    {
+                        let key = format!("skins/friend_{id:032x}");
+                        if !self.skin_slots.contains(&key)
+                            || !self.gui.atlas.sprites.contains_key(&key)
+                        {
+                            self.store_skin(key.clone(), rgba.clone());
+                        }
+                        if look.slim {
+                            slim.insert(id);
+                        }
+                        entry.insert(key);
+                    }
+                    if let Entry::Vacant(entry) = capes.entry(id)
+                        && let Some(rgba) = &look.cape
+                    {
+                        let key = format!("capes/friend_{id:032x}");
+                        if !self.skin_slots.contains(&key)
+                            || !self.gui.atlas.sprites.contains_key(&key)
+                        {
+                            self.store_skin(key.clone(), rgba.clone());
+                        }
+                        entry.insert(key);
+                    }
+                }
+            }
+        }
+        // PlayerInfo.getSkin: the downloaded skin and its model, else the
+        // profile's default skin (DefaultPlayerSkin.get), slim or wide.
+        let skin_of = |skins: &HashMap<u128, String>, uuid: u128| match skins.get(&uuid) {
+            Some(skin) => (skin.clone(), slim.contains(&uuid)),
+            None => {
+                let skin = horizon_client::tab_list::default_skin(uuid);
+                (skin.to_owned(), skin.contains("/slim/"))
+            }
         };
         // Only the skins drawn hold atlas slots: the level's players, not
         // every entry of a busy server's player list.
@@ -394,16 +437,16 @@ impl Game<'_> {
                     (None, Some(id)) => Some(horizon_client::skins::NameOrId::Id(id)),
                     _ => None,
                 };
-                key.and_then(|key| {
-                    match self.skin_profiles.borrow_mut().state_for_game(&key) {
+                key.and_then(
+                    |key| match self.skin_profiles.borrow_mut().state_for_game(&key) {
                         horizon_client::skins::Resolve::Done(Some(resolved_profile)) => {
                             resolved_profile.textures().map(|(value, signature)| {
                                 horizon_client::skins::unpack_known(&value, signature)
                             })
                         }
                         _ => None,
-                    }
-                })
+                    },
+                )
                 .unwrap_or_default()
             };
             let skin = {
@@ -412,9 +455,7 @@ impl Game<'_> {
                     downloads.state(kind, url)
                 })
             };
-            let slim = profile
-                .slim
-                .unwrap_or(skin.is_some() && textures.slim);
+            let slim = profile.slim.unwrap_or(skin.is_some() && textures.slim);
             resolved.push((i, skin, slim));
         }
         for (i, skin, slim) in resolved {

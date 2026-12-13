@@ -38,6 +38,15 @@ pub const MINECRAFT_ISSUES: &str = "https://bugs.mojang.com";
 /// The GitHub repository whose main branch is trusted for prebuilt native-mod base commits.
 pub const HORIZON_GITHUB_REPO: &str = "horizon-rust/horizon";
 
+pub const OFFLINE_ISSUES: &str = "https://github.com/mxsynry/cracked-horizon/issues";
+pub const OFFLINE_README: &str = "https://github.com/mxsynry/cracked-horizon#readme";
+pub const MOJANG_PROFILES: &str = "https://api.mojang.com/users/profiles/minecraft/";
+pub const LABY_NAME: &str = "Laby.net";
+pub const ELY_AUTH_BASE: &str = "https://authserver.ely.by/auth";
+pub const AUTHLIB_INJECTOR: &str = "https://github.com/yushijinhun/authlib-injector/releases/download/v1.2.8/authlib-injector-1.2.8.jar";
+pub const TLAUNCHER_HOST: &str = "auth.tlauncher.org";
+pub const LABY_USERS: &str = "https://laby.net/api/v2/user/";
+pub const ELY_SKINS: &str = "https://skinsystem.ely.by/skins/";
 pub const ELY_TEXTURES: &str = "https://skinsystem.ely.by/textures/";
 pub const ELY_SKIN_EDITOR: &str = "https://ely.by/skins/add";
 pub const SKLAUNCHER_SKINS: &str = "https://skmedix.pl/settings/customization";
@@ -50,6 +59,14 @@ pub const ISSUES: &str = "https://github.com/horizon-rust/horizon/issues";
 /// The launcher's README, linked from its settings.
 pub const LAUNCHER_README: &str =
     "https://github.com/horizon-rust/horizon/blob/main/launcher/README.md";
+
+/// Initial downloads accepted from a Java modpack manifest.
+pub const JAVA_PACK_HOSTS: &[&str] = &[
+    "cdn.modrinth.com",
+    "github.com",
+    "raw.githubusercontent.com",
+    "gitlab.com",
+];
 
 /// Modpack file hosts, including GitHub's release redirects and the loader's Maven repository.
 /// The launcher and porting CLI pass this policy to the platform's checked downloader.

@@ -544,7 +544,7 @@ impl Launcher {
                     .child(
                         fade(ui::text(12., FontWeight::MEDIUM, ink::DIM))
                             .whitespace_nowrap()
-                            .child(tr("Servers")),
+                            .child(tr("HorizonX")),
                     ),
             );
         }

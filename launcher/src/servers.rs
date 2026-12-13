@@ -50,7 +50,7 @@ impl Entry {
 }
 
 #[path = "servers/engine.rs"]
-mod engine;
+pub mod engine;
 #[path = "servers/remote.rs"]
 pub mod remote;
 

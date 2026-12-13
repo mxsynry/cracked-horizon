@@ -84,6 +84,7 @@ impl Launcher {
         let rain = cx.new(|_| rain::Rain::new());
         let backdrop =
             cx.new(|_| window_root::Backdrop::new(scene.clone(), sky.clone(), rain.clone()));
+        let accounts = Accounts::load();
         let mut this = Self {
             theme: crate::theme::from_settings(&settings, window.appearance()),
             page: Page::from_env(),
@@ -167,7 +168,7 @@ impl Launcher {
             language_menu: false,
             account_menu: false,
             skin: None,
-            offline_name: account::game_offline_name().ok(),
+            offline_name: accounts.generated_name(),
             row_menu: Default::default(),
             rail: Default::default(),
             sheet_tab: Default::default(),
@@ -215,7 +216,7 @@ impl Launcher {
             root_focus: cx.focus_handle(),
             palette: None,
             toast_seen: None,
-            accounts: Accounts::load(),
+            accounts,
             auth_status: HashMap::new(),
             auth_progress: HashMap::new(),
             profile_heads: profile_heads::Heads::default(),
@@ -443,6 +444,7 @@ impl Launcher {
         // The CLI or another window may have changed the accounts: read them again (a small
         // file, once a switch).
         self.accounts = Accounts::load();
+        self.offline_name = self.accounts.generated_name();
         // Each check reads the keychain (a prompt on macOS): page switches check every account
         // at most once a minute, and an account added meanwhile at once.
         if self

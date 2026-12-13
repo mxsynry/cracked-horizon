@@ -2,7 +2,115 @@ use super::*;
 use horizon_launcher::horizonx;
 
 impl Launcher {
-    pub(super) fn horizonx_panel(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn horizonx_panel(&mut self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let selected = self
+            .servers
+            .open
+            .as_ref()
+            .and_then(|dir| self.servers.list.iter().find(|e| &e.dir == dir));
+        let configured = self
+            .servers
+            .setting("engine", "path")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let status = if selected.is_some_and(|e| e.host.is_some()) {
+            tr("Remote server · engine managed by its host")
+        } else if !configured.is_empty() && servers::engine::managed(configured) {
+            tr("HorizonX engine configured")
+        } else if !configured.is_empty() {
+            tr("Custom engine configured")
+        } else if !horizonx::SUPPORTED {
+            tr("Horizon hosting · HorizonX publishes engines only for Windows and Linux x64. You can still join HorizonX servers.")
+        } else if self.servers.engine_ready {
+            tr("HorizonX is the default engine for local servers.")
+        } else {
+            tr("Horizon hosting · install HorizonX 0.3.5 to use its engine for local servers.")
+        };
+        let mut row = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(text(theme::UI).child(status))
+            .child(
+                button(
+                    "server-friends",
+                    if self.servers.show_friends {
+                        "Hide friends"
+                    } else {
+                        "Local friends"
+                    },
+                    Kind::Secondary,
+                    &t,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.servers.show_friends = !this.servers.show_friends;
+                    cx.notify();
+                })),
+            );
+        if horizonx::SUPPORTED {
+            if !self.servers.engine_ready && self.servers.busy.is_none() {
+                row = row.child(
+                    button("engine-import", "Install engine…", Kind::Primary, &t).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.choose_engine(cx)),
+                    ),
+                );
+            }
+            row = row.child(
+                button(
+                    "horizonx-companion",
+                    if self.servers.show_companion {
+                        "Hide companion"
+                    } else {
+                        "HorizonX app"
+                    },
+                    Kind::Ghost,
+                    &t,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.servers.show_companion = !this.servers.show_companion;
+                    if this.servers.show_companion {
+                        this.refresh_horizonx();
+                    }
+                    cx.notify();
+                })),
+            );
+        }
+        let mut panel = div().flex().flex_col().gap(px(10.)).child(row);
+        if self.servers.show_friends {
+            panel = panel.child(self.friends_panel(cx));
+        }
+        if self.servers.show_companion {
+            panel = panel.children(self.companion_panel(cx));
+        }
+        panel
+    }
+
+    fn choose_engine(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(tr("Choose an extracted HorizonX release").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(mut paths))) = paths.await else {
+                return;
+            };
+            let Some(root) = paths.pop() else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.server_job(tr("Verifying HorizonX"), move |_| {
+                    servers::engine::import(&root)?;
+                    Ok(tr("HorizonX installed. Start a local server to use it.").into())
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn companion_panel(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         if !horizonx::SUPPORTED {
             return None;
         }
@@ -53,9 +161,9 @@ impl Launcher {
             .flex_col()
             .gap(px(8.))
             .p(px(14.))
-            .child(text(theme::TITLE).child(tr("HorizonX hosting")))
+            .child(text(theme::TITLE).child(tr("HorizonX companion")))
             .child(text(theme::CAPTION).text_color(t.muted).child(tr(
-                "Create and manage servers in HorizonX, then join them here. HorizonX keeps its own server files.",
+                "The separate HorizonX app keeps its own server folders. Refresh to join one of those servers or copy its Playit address.",
             )))
             .child(actions);
         if let Some(note) = self.servers.horizonx_note.clone() {

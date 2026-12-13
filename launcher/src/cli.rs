@@ -1669,10 +1669,13 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             }
             cmd.args(arg);
             let started = std::time::Instant::now();
+            if !accounts.has_player() {
+                return Err(tr("Add a player in Accounts first.").into());
+            }
             if let Some(name) = accounts
                 .name_arg()
                 .map(str::to_owned)
-                .or_else(|| account::game_offline_name().ok())
+                .or_else(|| accounts.generated_name())
             {
                 cmd.arg("--name").arg(name);
             }
@@ -2100,6 +2103,11 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
                     "sign_in_configured": account::client_id().is_some(),
                     "owner": accounts.has_owner(account::store()),
                 }));
+            } else if !accounts.has_player() {
+                println!(
+                    "{}",
+                    tr("No player selected. Add an offline name or sign in.")
+                );
             } else if accounts.accounts.is_empty() && accounts.offline.is_empty() {
                 println!(
                     "{}",
@@ -2444,7 +2452,9 @@ fn servers(action: ServersCmd, as_json: bool) -> Result<(), String> {
             let players = if players.is_empty() {
                 vec![match accounts.name_arg() {
                     Some(name) => name.to_owned(),
-                    None => account::game_offline_name()?,
+                    None => accounts
+                        .generated_name()
+                        .ok_or(tr("Choose a player or supply the server player list."))?,
                 }]
             } else {
                 players
@@ -3993,10 +4003,13 @@ fn modpack(action: ModpackCmd, as_json: bool) -> Result<i32, String> {
             let tag = instances::pack_for_launch(&work)?.resolve_version(version.as_deref())?;
             let mut cmd = backend::client(&tag)?;
             let accounts = Accounts::load();
+            if !accounts.has_player() {
+                return Err(tr("Add a player in Accounts first.").into());
+            }
             if let Some(name) = accounts
                 .name_arg()
                 .map(str::to_owned)
-                .or_else(|| account::game_offline_name().ok())
+                .or_else(|| accounts.generated_name())
             {
                 cmd.arg("--name").arg(name);
             }

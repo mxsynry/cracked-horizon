@@ -2145,7 +2145,10 @@ pub struct Accounts {
     pub accounts: Vec<Account>,
     /// The UUID of the account the game starts with; none plays offline.
     pub selected: Option<String>,
-    /// Offline names the player keeps, to switch between (`--name`): no account, no skin.
+    /// Keep the game's generated identity out of the switcher even after a restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub game_name_removed: bool,
+    /// Named offline profiles, in switcher order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub offline: Vec<String>,
     /// The offline name that plays when no account is selected; none: the name the game made up
@@ -2335,6 +2338,32 @@ impl Accounts {
             .any(|a| secrets_in(store, &a.uuid).is_some_and(|s| s.owns))
     }
 
+    pub fn has_player(&self) -> bool {
+        !self.game_name_removed || self.name_arg().is_some()
+    }
+
+    pub fn generated_name(&self) -> Option<String> {
+        if self.game_name_removed {
+            None
+        } else {
+            game_offline_name().ok()
+        }
+    }
+
+    pub fn remove_game_name(&mut self) {
+        self.game_name_removed = true;
+        self.select_remaining();
+    }
+
+    fn select_remaining(&mut self) {
+        if !self.has_player() {
+            self.offline_selected = self.offline.first().cloned();
+            if self.offline_selected.is_none() {
+                self.selected = self.accounts.first().map(|a| a.uuid.clone());
+            }
+        }
+    }
+
     /// Who plays now.
     pub fn player(&self) -> Player {
         match (self.selected(), &self.offline_selected) {
@@ -2359,6 +2388,9 @@ impl Accounts {
                 self.offline_selected = Some(name);
             }
             Player::GameName => {
+                if self.game_name_removed {
+                    return Err("Add an offline profile in Accounts first.".into());
+                }
                 self.selected = None;
                 self.offline_selected = None;
             }
@@ -2386,10 +2418,10 @@ impl Accounts {
     pub fn remove_offline(&mut self, name: &str, skins_dir: &Path) -> Result<(), String> {
         let before = self.offline.len();
         self.offline.retain(|n| !n.eq_ignore_ascii_case(name));
-        self.looks.remove(&name.to_ascii_lowercase());
         if self.offline.len() == before {
             return Err(format!("No offline name {name}."));
         }
+        self.looks.remove(&name.to_ascii_lowercase());
         crate::skins::forget(skins_dir, name);
         if self
             .offline_selected
@@ -2398,6 +2430,7 @@ impl Accounts {
         {
             self.offline_selected = None;
         }
+        self.select_remaining();
         Ok(())
     }
 
@@ -2439,6 +2472,7 @@ impl Accounts {
                 }
                 account.name.clone()
             }
+            Player::GameName if self.game_name_removed => return Vec::new(),
             Player::GameName => match game_offline_name() {
                 Ok(name) => name,
                 Err(error) => {
@@ -2448,6 +2482,13 @@ impl Accounts {
             },
         };
         let mut env = crate::skins::env(&crate::skins::dir(), &name, &self.look(&name));
+        let friends = crate::local_friends::file();
+        if friends.is_file() {
+            env.push((
+                crate::local_friends::ENV,
+                friends.to_string_lossy().into_owned(),
+            ));
+        }
         let outfit = crate::wardrobe::local_outfit_dir(&name);
         if outfit.is_dir() {
             env.push((
@@ -2483,6 +2524,7 @@ impl Accounts {
         if self.selected.as_deref() == Some(uuid) {
             self.selected = None;
         }
+        self.select_remaining();
         Ok(())
     }
 }
@@ -2644,6 +2686,11 @@ pub fn launch_for_game(
     store: &dyn SecretStore,
     accounts: &mut Accounts,
 ) -> Result<Launch, NoOwner> {
+    if !accounts.has_player() {
+        return Err(NoOwner {
+            keyring: Some("Add a player in Accounts first.".into()),
+        });
+    }
     if !matches!(accounts.player(), Player::Microsoft(_))
         || accounts.selected().is_some_and(Account::is_local_microsoft)
     {
@@ -3186,6 +3233,9 @@ fn java_player_with(
     match accounts.player() {
         Player::Offline(name) => return Ok(offline_java_player(name)),
         Player::GameName => {
+            if !accounts.has_player() {
+                return Err("Add a player in Accounts first.".into());
+            }
             let name = game_offline_name().unwrap_or_else(|_| "Player".into());
             return Ok(offline_java_player(name));
         }

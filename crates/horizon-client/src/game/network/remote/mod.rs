@@ -877,6 +877,8 @@ mod chat;
 mod connection;
 mod entities;
 mod entity_updates;
+#[cfg(feature = "horizon-extras")]
+mod friend_looks;
 mod input;
 mod level_state;
 mod menu_slots;

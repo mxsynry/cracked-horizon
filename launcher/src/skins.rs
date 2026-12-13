@@ -5,6 +5,8 @@
 //!
 //! Skins are the layout every Java Edition skin uses: 64×64, or the older 64×32 (whose left arm
 //! and leg are the right ones mirrored). Capes are 64×32 (or the older 22×17).
+pub mod catalog;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -22,6 +24,7 @@ pub enum Provider {
     #[default]
     Ely,
     Minecraft,
+    Laby,
     TLauncher,
 }
 
@@ -30,6 +33,7 @@ impl Provider {
         match self {
             Self::Ely => "Ely.by",
             Self::Minecraft => "Minecraft",
+            Self::Laby => horizon_addresses::LABY_NAME,
             Self::TLauncher => "TLauncher",
         }
     }
@@ -214,52 +218,127 @@ pub struct RemoteLook {
     cape: Option<Vec<u8>>,
 }
 
+impl RemoteLook {
+    pub fn has_skin(&self) -> bool {
+        self.skin.is_some()
+    }
+    pub fn has_cape(&self) -> bool {
+        self.cape.is_some()
+    }
+}
+
 /// A public skin lookup, with no login credentials and a fixed list of texture hosts.
 pub fn fetch(provider: Provider, name: &str) -> Result<RemoteLook, String> {
-    use horizon_addresses::{ELY_TEXTURES, TLAUNCHER_TEXTURES};
+    use horizon_addresses::{ELY_TEXTURES, LABY_USERS, MOJANG_PROFILES, TLAUNCHER_TEXTURES};
+    let name = name.trim();
     if !crate::account::valid_offline_name(name) {
         return Err("Choose a valid player name before looking up a skin.".into());
     }
-    let missing = || format!("{} has no skin or cape for {name}.", provider.name());
+    let missing = || format!("{} has no public skin or cape for {name}.", provider.name());
     let value = match provider {
-        Provider::Ely => json_from(&format!("{ELY_TEXTURES}{name}"))?,
+        Provider::Ely => {
+            let first = json_from(&format!("{ELY_TEXTURES}{name}"));
+            let lower = name.to_ascii_lowercase();
+            let result = match first {
+                Ok(Some(profile)) => Ok(Some(profile)),
+                _ if lower != name => json_from(&format!("{ELY_TEXTURES}{lower}")),
+                other => other,
+            };
+            let primary = result
+                .and_then(|v| v.ok_or_else(missing))
+                .and_then(|profile| download_look(&profile, provider));
+            return match primary {
+                Ok(look) if look.skin.is_some() => Ok(look),
+                other => match ely_png(&lower) {
+                    Ok(bytes) => Ok(RemoteLook {
+                        skin: Some((bytes, Model::Classic)),
+                        cape: other.ok().and_then(|look| look.cape),
+                    }),
+                    Err(_) => other,
+                },
+            };
+        }
         Provider::TLauncher => json_from(&format!("{TLAUNCHER_TEXTURES}{name}"))?,
-        Provider::Minecraft => {
-            let profile = json_from(&format!(
-                "https://api.mojang.com/users/profiles/minecraft/{name}"
-            ))?
-            .ok_or_else(missing)?;
-            let uuid = profile["id"]
+        Provider::Minecraft | Provider::Laby => {
+            // Laby keeps historical looks too. Resolve the current profile by its stable UUID,
+            // so a recycled name or an inactive cape never selects an old texture.
+            let (url, field) = if provider == Provider::Laby {
+                (format!("{LABY_USERS}{name}/get-profile"), "uuid")
+            } else {
+                (format!("{MOJANG_PROFILES}{name}"), "id")
+            };
+            let profile = json_from(&url)?.ok_or_else(missing)?;
+            let uuid = profile[field]
                 .as_str()
-                .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
-                .ok_or("Minecraft returned an invalid profile ID.")?;
+                .and_then(crate::heads::parse_uuid)
+                .ok_or("The skin service returned an invalid profile ID.")?;
             let profile = json_from(&format!(
-                "https://sessionserver.mojang.com/session/minecraft/profile/{uuid}"
+                "https://sessionserver.mojang.com/session/minecraft/profile/{uuid:032x}"
             ))?
             .ok_or_else(missing)?;
             minecraft_textures(&profile)?
         }
     }
     .ok_or_else(missing)?;
-    let (skin, cape) = textures(&value, provider)?;
+    download_look(&value, provider)
+}
+
+fn download_look(value: &Value, provider: Provider) -> Result<RemoteLook, String> {
+    let (skin, cape) = textures(value, provider)?;
     if skin.is_none() && cape.is_none() {
-        return Err(missing());
+        return Err(format!(
+            "{} has no public skin or cape for this player.",
+            provider.name()
+        ));
     }
     let skin = skin
         .map(|(url, model)| {
-            let bytes = fetch_png(&url, provider)?;
-            read_skin(&bytes)?;
-            Ok::<_, String>((bytes, model))
+            normalise_png(fetch_png(&url, provider, false)?, false).map(|bytes| (bytes, model))
         })
         .transpose()?;
     let cape = cape
-        .map(|url| {
-            let bytes = fetch_png(&url, provider)?;
-            read_cape(&bytes)?;
-            Ok::<_, String>(bytes)
-        })
-        .transpose()?;
+        .map(|url| normalise_png(fetch_png(&url, provider, true)?, true))
+        .transpose();
+    // An optional cape being unavailable must never discard a working skin.
+    let cape = if skin.is_some() {
+        cape.unwrap_or_default()
+    } else {
+        cape?
+    };
     Ok(RemoteLook { skin, cape })
+}
+
+fn ely_png(name: &str) -> Result<Vec<u8>, String> {
+    let url = format!("{}{name}.png", horizon_addresses::ELY_SKINS);
+    normalise_png(fetch_png(&url, Provider::Ely, false)?, false)
+}
+
+fn normalise_png(bytes: Vec<u8>, cape: bool) -> Result<Vec<u8>, String> {
+    if let Some((w, h)) = png_dimensions(&bytes) {
+        if (128..=1024).contains(&w) && w % 64 == 0 && (h == w / 2 || (!cape && h == w)) {
+            let image = image::imageops::resize(
+                &decode(&bytes)?,
+                64,
+                h * 64 / w,
+                image::imageops::FilterType::Nearest,
+            );
+            return encode(&image);
+        }
+    }
+    if cape {
+        read_cape(&bytes)?;
+    } else {
+        read_skin(&bytes)?;
+    }
+    Ok(bytes)
+}
+
+fn encode(image: &image::RgbaImage) -> Result<Vec<u8>, String> {
+    let mut output = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut output, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok(output.into_inner())
 }
 
 fn json_from(url: &str) -> Result<Option<Value>, String> {
@@ -267,7 +346,12 @@ fn json_from(url: &str) -> Result<Option<Value>, String> {
         Ok(response) if response.status() == 204 => Ok(None),
         Err(ureq::Error::Status(404, _)) => Ok(None),
         Ok(response) if response.status() == 200 => {
-            let bytes = read_limited(response, MAX_TEXTURES)?;
+            let limit = if url.starts_with(horizon_addresses::LABY_USERS) {
+                1024 * 1024
+            } else {
+                MAX_TEXTURES
+            };
+            let bytes = read_limited(response, limit)?;
             serde_json::from_slice(&bytes)
                 .map(Some)
                 .map_err(|_| "The service returned an unreadable skin profile.".into())
@@ -323,19 +407,30 @@ fn read_limited(response: ureq::Response, limit: u64) -> Result<Vec<u8>, String>
     Ok(bytes)
 }
 
-fn fetch_png(url: &str, provider: Provider) -> Result<Vec<u8>, String> {
-    let response = agent(url)
-        .get(url)
-        .call()
-        .map_err(|error| format!("Could not download a {} texture: {error}", provider.name()))?;
-    if response.status() != 200 {
-        return Err(format!(
-            "{} returned HTTP {} for a texture.",
-            provider.name(),
-            response.status()
-        ));
+fn fetch_png(url: &str, provider: Provider, cape: bool) -> Result<Vec<u8>, String> {
+    let mut target = url.to_owned();
+    for _ in 0..3 {
+        let url = target.as_str();
+        let response = agent(url).get(url).call().map_err(|error| {
+            format!("Could not download a {} texture: {error}", provider.name())
+        })?;
+        if matches!(response.status(), 301 | 302 | 303 | 307 | 308) {
+            let location = response
+                .header("Location")
+                .ok_or("Missing skin redirect target.")?;
+            target = texture_url(location, provider, cape)?;
+            continue;
+        }
+        if response.status() != 200 {
+            return Err(format!(
+                "{} returned HTTP {} for a texture.",
+                provider.name(),
+                response.status()
+            ));
+        }
+        return read_limited(response, MAX_PNG);
     }
-    read_limited(response, MAX_PNG)
+    Err("Too many redirects while fetching the texture.".into())
 }
 
 type TextureUrls = (Option<(String, Model)>, Option<String>);
@@ -357,6 +452,7 @@ fn textures(value: &Value, provider: Provider) -> Result<TextureUrls, String> {
         .transpose()?;
     let cape = value
         .get("CAPE")
+        .or_else(|| value.get("CLOAK"))
         .map(|part| {
             let url = part
                 .get("url")
@@ -364,7 +460,12 @@ fn textures(value: &Value, provider: Provider) -> Result<TextureUrls, String> {
                 .ok_or("The profile did not name a cape texture.")?;
             texture_url(url, provider, true)
         })
-        .transpose()?;
+        .transpose();
+    let cape = if skin.is_some() {
+        cape.unwrap_or_default()
+    } else {
+        cape?
+    };
     Ok((skin, cape))
 }
 
@@ -392,10 +493,11 @@ fn texture_url(raw: &str, provider: Provider, cape: bool) -> Result<String, Stri
                 .and_then(|name| name.strip_suffix(".png"))
                 .is_some_and(|name| !name.is_empty() && name.bytes().all(|c| c.is_ascii_hexdigit()))
         }
-        (Provider::Ely | Provider::Minecraft, Some("textures.minecraft.net")) => path
-            .strip_prefix("/texture/")
-            .is_some_and(|hash| !hash.is_empty() && hash.bytes().all(|c| c.is_ascii_hexdigit())),
-        (Provider::TLauncher, Some("auth.tlauncher.org")) => path
+        (Provider::Ely | Provider::Minecraft | Provider::Laby, Some("textures.minecraft.net")) => {
+            path.strip_prefix("/texture/")
+                .is_some_and(|hash| !hash.is_empty() && hash.bytes().all(|c| c.is_ascii_hexdigit()))
+        }
+        (Provider::TLauncher, Some(horizon_addresses::TLAUNCHER_HOST)) => path
             .strip_prefix(if cape {
                 "/skin/fileservice/capes/"
             } else {
