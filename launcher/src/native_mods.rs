@@ -3794,7 +3794,7 @@ mod tests {
         use std::net::TcpListener;
         if std::env::var_os("HORIZON_PLAYER_FLOW_CHILD").is_none() {
             let home = tempfile::tempdir().unwrap();
-            let status = Command::new(std::env::current_exe().unwrap())
+            let output = Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--include-ignored",
                     "--exact",
@@ -3806,9 +3806,15 @@ mod tests {
                 .env("XDG_DATA_HOME", home.path().join("data"))
                 .env("XDG_CONFIG_HOME", home.path().join("config"))
                 .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
-                .status()
+                .output()
                 .unwrap();
-            assert!(status.success());
+            assert!(
+                output.status.success(),
+                "child test failed\nstatus: {}\nstdout:\n{}\nstderr:\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
             return;
         }
         // A release archive as GitHub serves it: one top folder holding the game.
@@ -3818,7 +3824,20 @@ mod tests {
                 &mut archive,
                 flate2::Compression::fast(),
             ));
-            let game = b"release game";
+            let mut game = b"release game".to_vec();
+            #[cfg(windows)]
+            {
+                let machine = if cfg!(target_arch = "aarch64") {
+                    rust_toolchain::WINDOWS_ARM64_MACHINE
+                } else {
+                    rust_toolchain::WINDOWS_X64_MACHINE
+                };
+                game = vec![0; 70];
+                game[..2].copy_from_slice(b"MZ");
+                game[0x3c..0x40].copy_from_slice(&64_u32.to_le_bytes());
+                game[64..68].copy_from_slice(b"PE\0\0");
+                game[68..70].copy_from_slice(&machine.to_le_bytes());
+            }
             let mut header = tar::Header::new_gnu();
             header.set_size(game.len() as u64);
             header.set_mode(0o755);
