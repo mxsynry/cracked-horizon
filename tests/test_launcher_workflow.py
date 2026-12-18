@@ -294,6 +294,16 @@ class LauncherCompile(unittest.TestCase):
         self.assertTrue(mobile_inputs.condition(called["jobs"]["android"]["if"]))
         self.assertTrue(mobile_inputs.condition(called["jobs"]["ios"]["if"]))
 
+        self.assertTrue(mobile_inputs.condition(called["jobs"]["starling"]["if"]))
+        self.assertTrue(mobile_inputs.condition(called["jobs"]["java"]["if"]))
+        self.assertTrue(called[True]["workflow_call"]["inputs"]["companions"]["default"])
+        assets = release["steps"][-1]["run"].split("assets=(", 1)[1].split(")", 1)[0].split()
+        for basename, package in (("Mobile-Android-arm64", ".apk"), ("Mobile-iOS", "-unsigned.ipa"),
+                                  ("Starling-Android-arm64", ".apk"), ("Vanilla-Android", ".apk"),
+                                  ("Vanilla-iOS", ".ipa")):
+            self.assertIn("Horizon-" + basename + package, assets)
+            self.assertIn("Horizon-" + basename + "-build-info.zip", assets)
+
         default = workflow[True]["workflow_dispatch"]["inputs"]["draft_release"]["default"]
         for event, ref, draft, expected in [
             ("push", "refs/heads/main", None, True),
@@ -309,6 +319,43 @@ class LauncherCompile(unittest.TestCase):
                     "inputs": {"draft_release": draft},
                 })
                 self.assertEqual(evaluator.condition(release["if"]), expected)
+
+    def test_desktop_packages_match_the_game_and_include_wasm_runtime(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/launcher-compile.yml").read_text(encoding="utf-8"))
+        jobs = workflow["jobs"]
+        games = jobs["game"]["strategy"]["matrix"]["platform"]
+        launchers = jobs["build"]["strategy"]["matrix"]["include"]
+        self.assertCountEqual(games, [entry["name"] for entry in launchers])
+        self.assertEqual(set(jobs["build"]["needs"]), {"game", "wasm-std"})
+        steps = jobs["build"]["steps"]
+        files = {step["with"]["name"]: step["with"]["path"]
+                 for step in steps if step.get("uses", "").startswith("actions/download-artifact@")}
+        self.assertEqual(files["Horizon-Offline-Game-${{ matrix.name }}"], "launcher/game-archive")
+        shared = jobs["wasm-std"]["steps"][-1]["with"]
+        self.assertEqual(files[shared["name"]], "launcher/dist/game")
+        self.assertTrue(shared["path"].endswith("/horizon-wasm-std.wasm"))
+        scripts = "\n".join(step.get("run", "") for step in steps)
+        self.assertIn('test "$(cat dist/game/SOURCE-COMMIT)" = "$GITHUB_SHA"', scripts)
+        self.assertIn("test -s dist/game/horizon-wasm-std.wasm", scripts)
+
+    def test_mobile_calls_build_exactly_the_selected_platforms(self):
+        mobile = yaml.safe_load((ROOT / ".github/workflows/mobile-build.yml").read_text(encoding="utf-8"))
+        companions = yaml.safe_load((ROOT / mobile["jobs"]["java"]["uses"]).read_text(encoding="utf-8"))
+        self.assertNotIn("push", companions[True])
+        self.assertEqual(mobile["jobs"]["java"]["with"]["platform"], "${{ inputs.platform }}")
+        for event in ("push", "pull_request", "workflow_dispatch"):
+            for platform, apps in (("both", {"android", "starling", "ios"}), ("android", {"android", "starling"}),
+                                   ("ios", {"ios"}), ("starling", {"starling"})):
+                for java in (True, False):
+                    with self.subTest(event=event, platform=platform, java=java):
+                        evaluate = Expressions({"github": {"event_name": event},
+                                                "inputs": {"platform": platform, "companions": java}})
+                        enabled = {name for name, job in mobile["jobs"].items() if evaluate.condition(job["if"])}
+                        self.assertEqual(enabled - {"java"}, apps)
+                        self.assertEqual("java" in enabled, java and platform != "starling")
+                        if "java" in enabled:
+                            self.assertEqual({name for name, job in companions["jobs"].items()
+                                              if evaluate.condition(job["if"])}, apps - {"starling"})
 
 
 @unittest.skipUnless(BASH, "the mode step runs in bash")
@@ -513,9 +560,8 @@ class BranchBuilds(unittest.TestCase):
         workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
         triggers = workflow.get("on", workflow.get(True))
         # A new trigger (tags, workflow_call, pull requests) needs its own cases above.
-        self.assertEqual(set(triggers), {"push", "schedule", "workflow_dispatch"})
-        self.assertEqual(set(triggers["push"]), {"branches", "paths"})
-        inputs = triggers["workflow_dispatch"]["inputs"]
+        self.assertEqual(set(triggers), {"workflow_call"})
+        inputs = triggers["workflow_call"]["inputs"]
         self.assertEqual(set(inputs), {"dry_run", "force", "hosted_macos", "macos_on_intel"})
         for name in ("hosted_macos", "macos_on_intel"):
             self.assertEqual(inputs[name]["type"], "boolean")

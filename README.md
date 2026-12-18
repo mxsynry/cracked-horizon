@@ -18,6 +18,7 @@ Choose the archive for your system from [Releases](https://github.com/mxsynry/cr
 | Windows ARM64 | `Horizon-Offline-windows-arm64.zip` |
 | Linux x64 | `Horizon-Offline-linux-x64.tar.gz` |
 | Android ARM64 | `Horizon-Mobile-Android-arm64.apk` |
+| Starling for Android ARM64 | `Horizon-Starling-Android-arm64.apk` |
 | iPhone and iPad ARM64 | `Horizon-Mobile-iOS-unsigned.ipa` |
 
 1. On desktop, extract the whole archive and open **Horizon Offline.app** on macOS, or run `horizon-launcher` on Linux and `horizon-launcher.exe` on Windows.
@@ -30,7 +31,7 @@ The launcher and game archives contain Horizon code. Preparing a game needs a co
 
 - Open **Manage accounts** to remove the generated Player profile. Your worlds stay on disk. If you remove your last player, add a name or sign in before playing again.
 - Select an offline profile and go to **Wardrobe → Skins and capes**. Choose from 18 skins and 18 capes, import PNGs or search for a public look by name. Minecraft, Ely.by, Laby.net and TLauncher lookups leave your own username unchanged. Laby.net resolves the current public Minecraft profile. The library keeps imported artwork for reuse across profiles.
-- Pick a slot in **Wardrobe** to preview and equip local cosmetics. All 48 built-in designs are available offline. **Import local cosmetics…** accepts your own [cosmetic JSON files](docs/cosmetics.md). Launch the game again to wear your changes. Purchases in the public Shop stay with their account.
+- Pick a slot in **Wardrobe** to preview and equip local cosmetics. All 48 built-in designs are available offline. **Import local cosmetics…** accepts your own [cosmetic JSON files](docs/cosmetics.md). The bundled game checks for changes every two seconds. Enable **Show my cosmetics** and the single-player cosmetics setting to see your own outfit in a world. Purchases in the public Shop stay with their account.
 
 ## Playing with friends
 
@@ -42,15 +43,17 @@ The rebuilt game lets a server decide whether to accept an offline player when i
 
 ## HorizonX hosting
 
-On Windows x64 and Linux x64, **HorizonX → Create server** uses the bundled HorizonsX engine. Existing local servers using the default engine switch on their next start, restart or update. The launcher keeps each server's settings and world in its existing folder. Custom `engine.path` settings take precedence. macOS and Windows ARM64 use the Horizon engine.
+**HorizonX → Create server** uses the bundled HorizonsX engine on all five desktop targets. Existing local servers using the default engine switch on their next start, restart or update. The launcher keeps the world and settings in the existing server folder and honors a custom `engine.path`.
 
+- To change the TCP port on a local server, edit **Server port**, save and restart the server. **Forward TCP for 1 hour** requests a temporary public mapping from a NAT-PMP router. Share the returned external port, which can differ from the local port. **Stop forwarding** releases the mapping early. A firewall or carrier NAT can still block inbound connections. A Tailscale connection needs no port forwarding.
 - To host for offline profiles, enable **Allow offline players**. Use **Local friends → Add to allowlist** on a local server. Offline names can be impersonated, so keep the server on a trusted network.
-- If the engine is missing, choose **Install engine…** and select the extracted [HorizonX 0.3.5 release](https://github.com/SaphirePay/HorizonX/releases). The launcher verifies the engine before installing it.
-- For plugins and Playit tools, use **HorizonX app → Open installed HorizonX…** to choose the extracted companion. **Refresh server list** shows its local join buttons and Playit addresses.
+- Windows x64 and Linux x64 also support the separate [HorizonX companion](https://github.com/SaphirePay/HorizonX/releases) for plugins and Playit. Select it in **HorizonX app → Open installed HorizonX…**. **Refresh server list** shows its local join buttons and Playit addresses.
 
 ## Android, iPhone and iPad
 
-The APK and unsigned IPA use Horizon’s native engine for Minecraft 26.3. Sign the IPA before installing it. In **Play → Vanilla**, choose how to play.
+Horizon Mobile supports gyroscope aiming on both platforms. iOS 26 adds native Liquid Glass controls, with a fallback for earlier systems and Reduce Transparency. Sign the IPA before installing it.
+
+Starling is a separate Android app with its own profiles, touch controls, content browser and performance tools. It can be installed alongside Horizon Mobile. The **Play → Vanilla** choices below belong to Horizon Mobile.
 
 | Mode | What opens | Your saves |
 | --- | --- | --- |
@@ -62,18 +65,15 @@ Switching native profiles restarts the Android app. On iOS, close the app in the
 
 ## Build from source
 
-Run `cargo build --release --locked --manifest-path launcher/Cargo.toml` to build the launcher. The desktop archives from Actions include the server engine on supported platforms. Install the [platform prerequisites](CONTRIBUTING.md#build-it) first.
+Run `cargo build --release --locked --manifest-path launcher/Cargo.toml` to build the launcher. The desktop archives from Actions include the matching game and server engine. Install the [platform prerequisites](CONTRIBUTING.md#build-it) first.
 
-**launcher compile** builds all five desktop targets plus Android and iOS. A qualifying push to `main` or a `launcher-v*` tag creates or updates a draft release after all seven builds pass. You can also run the workflow manually on `main` with **Create a draft GitHub release** enabled. [Launcher compile](https://github.com/mxsynry/cracked-horizon/actions/workflows/launcher-compile.yml)
+[**launcher compile**](https://github.com/mxsynry/cracked-horizon/actions/workflows/launcher-compile.yml) builds five desktop packages, two Android launchers, the iOS launcher and both Java companions. A qualifying push to `main` or a `launcher-v*` tag creates or updates a draft after the builds pass. For a manual draft, run on `main` with **Create a draft GitHub release** enabled. Pull requests produce artifacts only.
 
-### Install the native game changes on desktop
+### Select the desktop game
 
-The launcher and the game are separate downloads. Encrypted guest logins and shared friend looks need the game from this fork.
+Install the current compatible standard release or Nightly in **Versions** for its preparer and resources. The packaged launcher uses the game shipped with it for the newest compatible standard installation. Older version pins, imported games, native mod builds and developer checkouts use their own programs. To run the original installed game, set `HORIZON_USE_INSTALLED_GAME=1`.
 
-1. Run [Horizon game build](https://github.com/mxsynry/cracked-horizon/actions/workflows/offline-game-build.yml) on the same revision as the launcher. Choose your desktop platform and download its `Horizon-Offline-Game` artifact. The inner archive includes `SOURCE-COMMIT` with the Git revision.
-2. In **Versions**, install and select the current compatible official Nightly for its preparer and resources.
-3. Choose **Import a game build…** and select the downloaded game archive. The launcher accepts the outer Actions ZIP. Only import builds from trusted sources.
-4. Select the **Imported** build for the instance you play. An instance pinned to the official Nightly continues to run the official game.
+For a standalone game archive, run [Horizon game build](https://github.com/mxsynry/cracked-horizon/actions/workflows/offline-game-build.yml). Select **Import a game build…** in **Versions**, then choose the imported build for your instance. Only import builds from trusted sources.
 
 [Launcher commands](docs/launcher-commands.md) · [Server hosting](docs/hosting.md) · [Cosmetic JSON format](docs/cosmetics.md) · [Developer docs](docs/README.md)
 

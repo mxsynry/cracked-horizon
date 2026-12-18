@@ -1,0 +1,1214 @@
+diff --git a/crates/horizon-client/src/android/device_gyro.rs b/crates/horizon-client/src/android/device_gyro.rs
+index 96f494f..93717ea 100644
+--- a/crates/horizon-client/src/android/device_gyro.rs
++++ b/crates/horizon-client/src/android/device_gyro.rs
+@@ -18,6 +18,7 @@ unsafe extern "C" {
+         events: *mut c_int,
+         data: *mut *mut c_void,
+     ) -> c_int;
++    fn ASensor_getMinDelay(s: *const c_void) -> c_int;
+     fn ASensorManager_getInstance() -> *mut c_void;
+     fn ASensorManager_getDefaultSensor(m: *mut c_void, t: c_int) -> *const c_void;
+     fn ASensorManager_createEventQueue(
+@@ -139,8 +140,12 @@ fn run(state: &Shared) {
+         if manager.is_null() {
+             return;
+         }
+-        let sensor = ASensorManager_getDefaultSensor(manager, 4);
+-        if sensor.is_null() {
++        let sensors: Vec<_> = super::math::SOURCES
++            .into_iter()
++            .map(|kind| (kind, ASensorManager_getDefaultSensor(manager, kind)))
++            .filter(|(_, sensor)| !sensor.is_null())
++            .collect();
++        if sensors.is_empty() {
+             return;
+         }
+         let looper = ALooper_prepare(1);
+@@ -158,54 +163,62 @@ fn run(state: &Shared) {
+             return;
+         }
+         state.available.store(true, Ordering::Release);
+-        let mut active = false;
++        let mut next = 0;
+         while !state.stop.load(Ordering::Acquire) {
+-            let enabled = state.enabled.load(Ordering::Acquire);
+-            if active != enabled {
+-                if enabled {
+-                    active = ASensorEventQueue_enableSensor(queue, sensor) >= 0;
+-                    if active {
+-                        ASensorEventQueue_setEventRate(queue, sensor, 10_000);
+-                    }
+-                } else {
+-                    ASensorEventQueue_disableSensor(queue, sensor);
+-                    active = false;
+-                }
+-                state.active.store(active, Ordering::Release);
+-            }
+-            if !active {
++            if !state.enabled.load(Ordering::Acquire) {
++                next = 0;
+                 thread::park();
+                 continue;
+             }
+-            // Bounded wait also bounds focus-loss shutdown and Drop/join to 20ms.
+-            ALooper_pollOnce(
+-                20,
+-                std::ptr::null_mut(),
+-                std::ptr::null_mut(),
+-                std::ptr::null_mut(),
+-            );
+-            for _ in 0..256 {
+-                let mut event: SensorEvent = std::mem::zeroed();
+-                if ASensorEventQueue_getEvents(queue, &mut event, 1) <= 0 {
+-                    break;
+-                }
+-                if event.kind != 4 {
+-                    continue;
+-                }
+-                let mut pending = state.pending.lock().unwrap_or_else(|e| e.into_inner());
+-                if pending.len() == 128 {
+-                    pending.pop_front();
++            let (kind, sensor) = sensors[next];
++            next = (next + 1) % sensors.len();
++            if ASensorEventQueue_enableSensor(queue, sensor) < 0 {
++                // Some OEMs advertise a sensor before it is usable after resume.
++                thread::park_timeout(std::time::Duration::from_millis(125));
++                continue;
++            }
++            let period = ASensor_getMinDelay(sensor).max(10_000);
++            if ASensorEventQueue_setEventRate(queue, sensor, period) < 0 {
++                ASensorEventQueue_setEventRate(queue, sensor, period.max(20_000));
++            }
++            let mut rates = super::math::Rates::default();
++            let mut received = std::time::Instant::now();
++            while state.enabled.load(Ordering::Acquire)
++                && !state.stop.load(Ordering::Acquire)
++                && received.elapsed() < std::time::Duration::from_secs(1)
++            {
++                ALooper_pollOnce(
++                    20,
++                    std::ptr::null_mut(),
++                    std::ptr::null_mut(),
++                    std::ptr::null_mut(),
++                );
++                for _ in 0..256 {
++                    let mut event: SensorEvent = std::mem::zeroed();
++                    if ASensorEventQueue_getEvents(queue, &mut event, 1) <= 0 {
++                        break;
++                    }
++                    if event.kind != kind {
++                        continue;
++                    }
++                    let Some(rate) = rates.read(kind, event.timestamp, &event.data) else {
++                        continue;
++                    };
++                    received = std::time::Instant::now();
++                    state.active.store(true, Ordering::Release);
++                    let mut pending = state.pending.lock().unwrap_or_else(|e| e.into_inner());
++                    if pending.len() == 128 {
++                        pending.pop_front();
++                    }
++                    pending.push_back(Sample {
++                        timestamp: event.timestamp,
++                        rate,
++                    });
+                 }
+-                pending.push_back(Sample {
+-                    timestamp: event.timestamp,
+-                    rate: [event.data[0], event.data[1], event.data[2]],
+-                });
+             }
+-        }
+-        if active {
++            state.active.store(false, Ordering::Release);
+             ASensorEventQueue_disableSensor(queue, sensor);
+         }
+-        state.active.store(false, Ordering::Release);
+         ASensorManager_destroyEventQueue(manager, queue);
+     }
+ }
+diff --git a/crates/horizon-client/src/android/device_math.rs b/crates/horizon-client/src/android/device_math.rs
+index bfa5472..1d68a11 100644
+--- a/crates/horizon-client/src/android/device_math.rs
++++ b/crates/horizon-client/src/android/device_math.rs
+@@ -58,3 +58,87 @@ mod tests {
+         assert_eq!(gyro_delta([1.0; 3], 0.01, 0, f32::NAN), [0.0; 2]);
+     }
+ }
++
++/// Android's calibrated gyro, uncalibrated gyro (with drift), game rotation
++/// vector and full rotation vector, in preference order.
++pub const SOURCES: [i32; 4] = [4, 16, 15, 11];
++
++#[derive(Default)]
++pub struct Rates {
++    previous: Option<([f32; 4], i64)>,
++}
++
++impl Rates {
++    pub fn read(&mut self, kind: i32, t: i64, data: &[f32; 16]) -> Option<[f32; 3]> {
++        if t <= 0 {
++            return None;
++        }
++        let rate = match kind {
++            4 => [data[0], data[1], data[2]],
++            16 => std::array::from_fn(|i| data[i] - data[i + 3]),
++            15 | 11 => {
++                let q = [data[0], data[1], data[2], data[3]];
++                let length = q.iter().map(|v| v * v).sum::<f32>().sqrt();
++                if !(0.9..=1.1).contains(&length) {
++                    return None;
++                }
++                let q = q.map(|v| v / length);
++                let ([i, j, k, s], last) = self.previous.replace((q, t))?;
++                let dt = (t - last) as f32 * 1e-9;
++                if !(0.0001..0.1).contains(&dt) {
++                    return None;
++                }
++                let [x, y, z, w] = q;
++                // conjugate(previous) * current is the change in device space.
++                // q and -q describe the same pose. Take the shorter rotation.
++                let sign = (i * x + j * y + k * z + s * w).signum();
++                let v = [
++                    s * x - w * i - j * z + k * y,
++                    s * y - w * j - k * x + i * z,
++                    s * z - w * k - i * y + j * x,
++                ];
++                let sin = v.iter().map(|v| v * v).sum::<f32>().sqrt().min(1.0);
++                let angle = if sin > 0.00001 { sin.asin() / sin } else { 1.0 };
++                v.map(|component| component * sign * 2.0 * angle / dt)
++            }
++            _ => return None,
++        };
++        rate.iter()
++            .all(|v| v.is_finite() && v.abs() <= 50.0)
++            .then_some(rate)
++    }
++}
++
++#[cfg(test)]
++mod sensor_tests {
++    use super::*;
++
++    #[test]
++    fn gyro_uses_the_bias_only_for_uncalibrated_samples() {
++        let mut rates = Rates::default();
++        let mut data = [0.; 16];
++        data[..6].copy_from_slice(&[3., -1., 2., 1., -0.25, 2.]);
++        assert_eq!(rates.read(4, 1, &data), Some([3., -1., 2.]));
++        assert_eq!(rates.read(16, 1, &data), Some([2., -0.75, 0.]));
++        data[3] = f32::NAN;
++        assert_eq!(rates.read(16, 2, &data), None);
++        assert_eq!(rates.read(1, 2, &data), None);
++    }
++
++    #[test]
++    fn vectors_use_device_axes_and_survive_sign_changes_and_focus_loss() {
++        for kind in [15, 11] {
++            let mut rates = Rates::default();
++            let mut data = [0.; 16];
++            data[3] = 1.;
++            assert_eq!(rates.read(kind, 1, &data), None);
++            data[1] = -(0.005_f32).sin();
++            data[3] = -(0.005_f32).cos();
++            let [x, y, z] = rates.read(kind, 10_000_001, &data).unwrap();
++            assert!((y - 1.).abs() < 0.0001 && x == 0. && z == 0.);
++            assert_eq!(rates.read(kind, 300_000_001, &data), None);
++            assert_eq!(rates.read(kind, 300_000_001, &data), None);
++            assert_eq!(rates.read(kind, 310_000_001, &[0.; 16]), None);
++        }
++    }
++}
+diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
+index f557980..0c06578 100644
+--- a/crates/horizon-client/src/net.rs
++++ b/crates/horizon-client/src/net.rs
+@@ -606,7 +606,9 @@ fn run(
+                 let key = RsaPublicKey::from_der(&hello.public_key)
+                     .map_err(|err| Reason::plain(format!("Protocol error: {err}")))?;
+                 let secret = generate_secret().map_err(e)?;
+-                if hello.should_authenticate {
++                // Proxies can encrypt guest sessions. Authenticate actual accounts and
++                // allow the server to decide whether a guest may complete login.
++                if hello.should_authenticate && auth.is_some() {
+                     let signed_in = auth.is_some();
+                     let authenticated = auth
+                         .ok_or_else(|| Reason::keyed("horizon.multiplayer.not_signed_in", lang))
+@@ -819,6 +821,9 @@ fn configure(
+ ) -> Result<Dynamic, Reason> {
+     let mut registries = Dynamic::default();
+     let mut content_verified = false;
++    // No raw mod handlers on this Android port. Required extensions must still match.
++    use horizon_protocol::payload_negotiation::{CHANNEL, Control, Manifest, Negotiation};
++    let mut negotiation = Negotiation::new(Manifest::default());
+     let reply = |p: cfg::Serverbound| -> Result<(), Reason> {
+         match writer.lock().unwrap().as_mut() {
+             Some(w) => w
+@@ -844,7 +849,30 @@ fn configure(
+                     data: hash.to_vec(),
+                 }))?;
+             }
+-            cfg::Clientbound::CustomPayload(p) => receive_brand(&p, send),
++            cfg::Clientbound::CustomPayload(p) if p.channel == CHANNEL => {
++                let control = Control::decode(&p.data)
++                    .map_err(|error| Reason::plain(error.to_string()))?;
++                if let Some(response) = negotiation.receive(control)
++                    .map_err(|error| Reason::plain(error.to_string()))? {
++                    reply(cfg::Serverbound::CustomPayload(cfg::CustomPayload {
++                        channel: CHANNEL.into(),
++                        data: response.encode().map_err(|error| Reason::plain(error.to_string()))?,
++                    }))?;
++                }
++            }
++            cfg::Clientbound::CustomPayload(p) => {
++                if p.channel == "minecraft:brand"
++                    && horizon_protocol::buf::Reader::new(&p.data).string(32767)
++                        .is_ok_and(|name| matches!(name.as_str(), "horizon" | "horizon (Velocity)"))
++                    && let Some(query) = negotiation.require_protocol()
++                {
++                    reply(cfg::Serverbound::CustomPayload(cfg::CustomPayload {
++                        channel: CHANNEL.into(),
++                        data: query.encode().map_err(|error| Reason::plain(error.to_string()))?,
++                    }))?;
++                }
++                receive_brand(&p, send);
++            }
+             cfg::Clientbound::Ping(p) => reply(cfg::Serverbound::Pong(p))?,
+             // Know no packs: the server then sends every registry entry in full.
+             cfg::Clientbound::SelectKnownPacks(_) => {
+@@ -893,6 +921,8 @@ fn configure(
+             }
+             cfg::Clientbound::Disconnect(d) => return Err(Reason::tag(&d.reason, lang)),
+             cfg::Clientbound::FinishConfiguration(_) => {
++                negotiation.finish_allowing_silent_peer()
++                    .map_err(|error| Reason::plain(error.to_string()))?;
+                 registries.custom_components = content_verified;
+                 let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
+                 let w = w.as_mut().ok_or_else(|| Reason::plain("Disconnected"))?;
+@@ -1098,9 +1128,7 @@ pub fn ping_legacy(address: &str, timeout: Duration) -> Result<LegacyStatus, Str
+ 
+ /// `ClientHandshakePacketListenerImpl.handleHello`: a failed session join goes
+ /// on to encryption only for an entry picked from LAN discovery
+-/// (`ServerData.isLan`), and the host decides. A vanilla client always has an
+-/// account; Horizon without one never joins anything (Mojang's rules: no play
+-/// without an account that owns the game), LAN included.
++/// (`ServerData.isLan`). A guest has no account session to submit.
+ fn continues_after_failed_join(lan: bool, signed_in: bool) -> bool {
+     lan && signed_in
+ }
+diff --git a/crates/horizon-protocol/src/lib.rs b/crates/horizon-protocol/src/lib.rs
+index c5a26ea..043890a 100644
+--- a/crates/horizon-protocol/src/lib.rs
++++ b/crates/horizon-protocol/src/lib.rs
+@@ -13,6 +13,7 @@ pub mod ids;
+ pub mod item;
+ pub mod mod_net;
+ pub mod packets;
++pub mod payload_negotiation;
+ pub mod quiet;
+ pub mod registry;
+ mod resolver;
+diff --git a/crates/horizon-protocol/src/payload_negotiation.rs b/crates/horizon-protocol/src/payload_negotiation.rs
+new file mode 100644
+index 0000000..2d90a7e
+--- /dev/null
++++ b/crates/horizon-protocol/src/payload_negotiation.rs
+@@ -0,0 +1,487 @@
++//! Bounded configuration-only metadata negotiation. Application bodies never use this codec.
++use crate::buf::{Reader, Writer};
++use std::collections::BTreeMap;
++
++/// Global raw transport revision, independent of application declaration versions.
++pub const RAW_PROTOCOL: u8 = 1;
++pub const CHANNEL: &str = "horizon:payloads";
++pub const MAX_RECORDS: usize = 4096;
++pub const MAX_MANIFEST_BYTES: usize = 1_048_576;
++const MAX_STRING: usize = 32767;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
++pub enum Phase {
++    Configuration,
++    Play,
++}
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum RegistrationPhase {
++    Configuration,
++    Play,
++    Common,
++}
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Flow {
++    ToClient,
++    ToServer,
++    Bidirectional,
++}
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum Error {
++    Codec(String),
++    MetadataTooLarge,
++    TooManyRecords,
++    InvalidFlags,
++    InvalidId(String),
++    InvalidVersion,
++    Duplicate {
++        phase: Phase,
++        id: String,
++    },
++    TrailingBytes,
++    UnexpectedOffer,
++    Frozen,
++    MissingProtocolResponse,
++    ProtocolVersion {
++        peer: Option<u8>,
++    },
++    Incompatible {
++        phase: Phase,
++        id: String,
++        reason: Mismatch,
++        local: Option<(String, Flow)>,
++        peer: Option<(String, Flow)>,
++    },
++}
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Mismatch {
++    Missing,
++    Version,
++    Direction,
++    /// Typed declarations of one version whose value types have other schemas.
++    Schema,
++}
++
++/// What a typed declaration's version holds after the application version, before its
++/// schema fingerprint (mod_api's `PAYLOAD_SCHEMA_MARKER`).
++pub const SCHEMA_MARKER: &str = "+payload-schema.";
++
++/// Whether two versions are typed declarations of one application version with other schemas.
++fn schema_differs(local: &str, peer: &str) -> bool {
++    match (
++        local.rsplit_once(SCHEMA_MARKER),
++        peer.rsplit_once(SCHEMA_MARKER),
++    ) {
++        (Some((local, a)), Some((peer, b))) => local == peer && a != b,
++        _ => false,
++    }
++}
++impl std::fmt::Display for Error {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        match self {
++            Self::Incompatible {
++                phase,
++                id,
++                reason,
++                local,
++                peer,
++            } => {
++                write!(
++                    f,
++                    "incompatible payload {id} ({phase:?}): {reason:?}; local {local:?}, peer {peer:?}"
++                )
++            }
++            Self::MissingProtocolResponse => write!(
++                f,
++                "Horizon raw protocol: missing response on horizon:payloads"
++            ),
++            Self::ProtocolVersion { peer } => write!(
++                f,
++                "Horizon raw protocol version mismatch: local {RAW_PROTOCOL}, peer {peer:?}"
++            ),
++            Self::Duplicate { phase, id } => write!(f, "duplicate payload {id} ({phase:?})"),
++            Self::InvalidId(id) => write!(f, "invalid payload id {id}"),
++            Self::Codec(reason) => write!(f, "payload manifest codec: {reason}"),
++            other => write!(f, "payload negotiation: {other:?}"),
++        }
++    }
++}
++impl std::error::Error for Error {}
++impl From<crate::Error> for Error {
++    fn from(e: crate::Error) -> Self {
++        Self::Codec(e.to_string())
++    }
++}
++
++/// Validated immutable phase/id declaration.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Entry {
++    phase: Phase,
++    id: String,
++    flow: Flow,
++    version: String,
++    optional: bool,
++}
++impl Entry {
++    pub fn phase(&self) -> Phase {
++        self.phase
++    }
++    pub fn id(&self) -> &str {
++        &self.id
++    }
++    pub fn flow(&self) -> Flow {
++        self.flow
++    }
++    pub fn version(&self) -> &str {
++        &self.version
++    }
++    pub fn optional(&self) -> bool {
++        self.optional
++    }
++}
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct Manifest {
++    entries: Vec<Entry>,
++}
++impl Manifest {
++    pub fn entries(&self) -> &[Entry] {
++        &self.entries
++    }
++    pub fn builder() -> ManifestBuilder {
++        ManifestBuilder::default()
++    }
++}
++#[derive(Default)]
++pub struct ManifestBuilder {
++    entries: BTreeMap<(Phase, String), Entry>,
++    record_bytes: usize,
++}
++fn varint_bytes(n: usize) -> usize {
++    if n < 128 {
++        1
++    } else if n < 16384 {
++        2
++    } else {
++        3
++    }
++}
++impl ManifestBuilder {
++    pub fn register(
++        &mut self,
++        phase: RegistrationPhase,
++        id: &str,
++        flow: Flow,
++        version: &str,
++        optional: bool,
++    ) -> Result<(), Error> {
++        // This port's Ident codec reads a plain string. Validate the two
++        // components here before accepting either a local entry or a peer offer.
++        let valid = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_.-".contains(&c);
++        if id.len() > MAX_STRING
++            || !id.split_once(':').is_some_and(|(namespace, path)| {
++                !namespace.is_empty()
++                    && !path.is_empty()
++                    && namespace.bytes().all(valid)
++                    && path.bytes().all(|c| c == b'/' || valid(c))
++            })
++        {
++            return Err(Error::InvalidId(id.into()));
++        }
++        if version.trim().is_empty() || version.encode_utf16().count() > MAX_STRING {
++            return Err(Error::InvalidVersion);
++        }
++        let phases: &[Phase] = match phase {
++            RegistrationPhase::Configuration => &[Phase::Configuration],
++            RegistrationPhase::Play => &[Phase::Play],
++            RegistrationPhase::Common => &[Phase::Configuration, Phase::Play],
++        };
++        if self.entries.len() + phases.len() > MAX_RECORDS {
++            return Err(Error::TooManyRecords);
++        }
++        let record_bytes = self.record_bytes
++            + phases.len()
++                * (3 + varint_bytes(id.len())
++                    + id.len()
++                    + varint_bytes(version.len())
++                    + version.len());
++        if 2 + varint_bytes(self.entries.len() + phases.len()) + record_bytes > MAX_MANIFEST_BYTES {
++            return Err(Error::MetadataTooLarge);
++        }
++        for &phase in phases {
++            if self.entries.contains_key(&(phase, id.into())) {
++                return Err(Error::Duplicate {
++                    phase,
++                    id: id.into(),
++                });
++            }
++        }
++        self.record_bytes = record_bytes;
++        for &phase in phases {
++            self.entries.insert(
++                (phase, id.into()),
++                Entry {
++                    phase,
++                    id: id.into(),
++                    flow,
++                    version: version.into(),
++                    optional,
++                },
++            );
++        }
++        Ok(())
++    }
++    pub fn finish(self) -> Result<Manifest, Error> {
++        let manifest = Manifest {
++            entries: self.entries.into_values().collect(),
++        };
++        Ok(manifest)
++    }
++}
++
++/// Wire: byte tag (Query = 0, Offer = 1), byte global RAW_PROTOCOL.
++/// Offer then carries VarInt count and phase/id/flow/version/optional records.
++/// Phase: 0 configuration, 1 play; flow: 0 to client, 1 to server, 2 bidirectional.
++/// IDs and application versions are VarInt-length UTF-8 strings; optional is byte 0/1.
++/// No old envelope or unmarked control compatibility is supported.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum Control {
++    Query,
++    Offer(Manifest),
++}
++impl Control {
++    pub fn encode(&self) -> Result<Vec<u8>, Error> {
++        let mut w = Writer::new();
++        match self {
++            Self::Query => {
++                w.u8(0);
++                w.u8(RAW_PROTOCOL);
++            }
++            Self::Offer(m) => {
++                w.u8(1);
++                w.u8(RAW_PROTOCOL);
++                w.varint(m.entries.len() as i32);
++                for e in &m.entries {
++                    w.u8(e.phase as u8);
++                    w.string(&e.id);
++                    w.u8(e.flow as u8);
++                    w.string(&e.version);
++                    w.bool(e.optional);
++                    if w.data.len() > MAX_MANIFEST_BYTES {
++                        return Err(Error::MetadataTooLarge);
++                    }
++                }
++            }
++        }
++        Ok(w.data)
++    }
++    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
++        // Bound the complete borrowed input before allocating any metadata.
++        if bytes.len() > MAX_MANIFEST_BYTES {
++            return Err(Error::MetadataTooLarge);
++        }
++        let mut r = Reader::new(bytes);
++        let tag = r.u8()?;
++        if tag > 1 {
++            return Err(Error::InvalidFlags);
++        }
++        let peer = r.u8().ok();
++        if peer != Some(RAW_PROTOCOL) {
++            return Err(Error::ProtocolVersion { peer });
++        }
++        let message = match tag {
++            0 => Self::Query,
++            1 => {
++                let count = r.varint()?;
++                if count < 0 || count as usize > MAX_RECORDS {
++                    return Err(Error::TooManyRecords);
++                }
++                let mut b = Manifest::builder();
++                for _ in 0..count {
++                    let phase = match r.u8()? {
++                        0 => RegistrationPhase::Configuration,
++                        1 => RegistrationPhase::Play,
++                        _ => return Err(Error::InvalidFlags),
++                    };
++                    let id = r.string(MAX_STRING)?;
++                    let flow = match r.u8()? {
++                        0 => Flow::ToClient,
++                        1 => Flow::ToServer,
++                        2 => Flow::Bidirectional,
++                        _ => return Err(Error::InvalidFlags),
++                    };
++                    let version = r.string(MAX_STRING)?;
++                    let optional = match r.u8()? {
++                        0 => false,
++                        1 => true,
++                        _ => return Err(Error::InvalidFlags),
++                    };
++                    b.register(phase, &id, flow, &version, optional)?;
++                }
++                Self::Offer(b.finish()?)
++            }
++            _ => return Err(Error::InvalidFlags),
++        };
++        if r.remaining() != 0 {
++            return Err(Error::TrailingBytes);
++        }
++        Ok(message)
++    }
++}
++
++/// One instance per configuration epoch. Errors are admission failures; discard the instance.
++pub struct Negotiation {
++    local: Manifest,
++    offered: bool,
++    /// Whether this end sent a Query.
++    queried: bool,
++    protocol_required: bool,
++    /// Whether the peer sent any control message.
++    heard: bool,
++    /// Whether the peer actually completed `horizon:payloads` negotiation via `Control::Offer`.
++    peer_negotiated: bool,
++    frozen: Option<Vec<Entry>>,
++}
++impl Negotiation {
++    pub fn new(local: Manifest) -> Self {
++        Self {
++            local,
++            offered: false,
++            queried: false,
++            protocol_required: false,
++            heard: false,
++            peer_negotiated: false,
++            frozen: None,
++        }
++    }
++    /// Call once at setup, or not at all: empty installations emit no control traffic, and
++    /// an endpoint may leave the first Query to its peer.
++    pub fn initial(&mut self) -> Option<Control> {
++        let query = !self.local.entries.is_empty();
++        self.queried |= query;
++        query.then_some(Control::Query)
++    }
++    /// Require a marked response for Horizon-branded peers, including empty installations.
++    /// Both endpoints announce this before their existing configuration barrier: a Query
++    /// when this end has sent none and neither offered nor froze yet.
++    pub fn require_protocol(&mut self) -> Option<Control> {
++        self.protocol_required = true;
++        let query = !self.queried && !self.offered && self.frozen.is_none();
++        self.queried |= query;
++        query.then_some(Control::Query)
++    }
++    pub fn accepted(&self) -> Option<&[Entry]> {
++        self.frozen.as_deref()
++    }
++    /// True only when the peer completed `horizon:payloads` negotiation with a matching `Offer`,
++    /// never when negotiation fell back via `finish_without_offer` or `finish_allowing_silent_peer`.
++    pub fn peer_negotiated(&self) -> bool {
++        self.peer_negotiated
++    }
++    pub fn receive(&mut self, control: Control) -> Result<Option<Control>, Error> {
++        self.heard = true;
++        if self.frozen.is_some() {
++            return Err(match control {
++                Control::Offer(_) => Error::UnexpectedOffer,
++                Control::Query => Error::Frozen,
++            });
++        }
++        match control {
++            Control::Query => Ok(self.offer()),
++            Control::Offer(peer) => {
++                let accepted = intersect(&self.local, &peer)?;
++                let reply = self.offer();
++                self.peer_negotiated = true;
++                self.frozen = Some(accepted);
++                Ok(reply)
++            }
++        }
++    }
++    fn offer(&mut self) -> Option<Control> {
++        if self.offered {
++            None
++        } else {
++            self.offered = true;
++            Some(Control::Offer(self.local.clone()))
++        }
++    }
++    /// Invoke only at the real known-packs/FinishConfiguration ordering barrier.
++    pub fn finish_without_offer(&mut self) -> Result<(), Error> {
++        if self.frozen.is_none() {
++            if self.protocol_required {
++                return Err(Error::MissingProtocolResponse);
++            }
++            self.frozen = Some(intersect(&self.local, &Manifest::default())?);
++        }
++        Ok(())
++    }
++    /// [`Self::finish_without_offer`] for a client meeting a Horizon server that predates
++    /// this negotiation (servers before 2026-11-16 never send on [`CHANNEL`]). A required
++    /// peer that sent nothing at all is admitted like a vanilla peer, with only optional
++    /// declarations dropped, and this returns `true`. A peer that sent anything keeps every
++    /// check: without its Offer it is still `MissingProtocolResponse`.
++    pub fn finish_allowing_silent_peer(&mut self) -> Result<bool, Error> {
++        let silent = self.protocol_required && !self.heard && self.frozen.is_none();
++        if silent {
++            self.frozen = Some(intersect(&self.local, &Manifest::default())?);
++        }
++        self.finish_without_offer()?;
++        Ok(silent)
++    }
++}
++fn intersect(local: &Manifest, peer: &Manifest) -> Result<Vec<Entry>, Error> {
++    let l: BTreeMap<_, _> = local
++        .entries
++        .iter()
++        .map(|e| ((e.phase, e.id.as_str()), e))
++        .collect();
++    let p: BTreeMap<_, _> = peer
++        .entries
++        .iter()
++        .map(|e| ((e.phase, e.id.as_str()), e))
++        .collect();
++    let mut accepted = Vec::new();
++    for (key, a) in &l {
++        let b = p.get(key);
++        let mismatch = match b {
++            None => Some(Mismatch::Missing),
++            Some(b) if schema_differs(&a.version, &b.version) => Some(Mismatch::Schema),
++            Some(b) if a.version != b.version => Some(Mismatch::Version),
++            Some(b) if a.flow != b.flow => Some(Mismatch::Direction),
++            _ => None,
++        };
++        if let Some(reason) = mismatch {
++            // Optional permits absence, not contradictory declarations at both ends. Another
++            // value schema on both optional ends is absence: neither end can read the other.
++            let absent = match b {
++                None => a.optional,
++                Some(b) => reason == Mismatch::Schema && a.optional && b.optional,
++            };
++            if !absent {
++                return Err(Error::Incompatible {
++                    phase: a.phase,
++                    id: a.id.clone(),
++                    reason,
++                    local: Some((a.version.clone(), a.flow)),
++                    peer: b.map(|b| (b.version.clone(), b.flow)),
++                });
++            }
++        } else {
++            accepted.push((*a).clone());
++        }
++    }
++    for (key, b) in &p {
++        if !l.contains_key(key) && !b.optional {
++            return Err(Error::Incompatible {
++                phase: b.phase,
++                id: b.id.clone(),
++                reason: Mismatch::Missing,
++                local: None,
++                peer: Some((b.version.clone(), b.flow)),
++            });
++        }
++    }
++    Ok(accepted)
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/crates/horizon-protocol/src/payload_negotiation/tests.rs b/crates/horizon-protocol/src/payload_negotiation/tests.rs
+new file mode 100644
+index 0000000..5101e86
+--- /dev/null
++++ b/crates/horizon-protocol/src/payload_negotiation/tests.rs
+@@ -0,0 +1,404 @@
++use super::*;
++fn manifest(optional: bool, version: &str, flow: Flow) -> Manifest {
++    manifest_for(RegistrationPhase::Common, optional, version, flow)
++}
++fn manifest_for(phase: RegistrationPhase, optional: bool, version: &str, flow: Flow) -> Manifest {
++    let mut b = Manifest::builder();
++    b.register(phase, "test:data", flow, version, optional)
++        .unwrap();
++    b.finish().unwrap()
++}
++#[test]
++fn idle_and_explicit_barrier() {
++    let mut n = Negotiation::new(Manifest::default());
++    assert_eq!(n.initial(), None);
++    assert_eq!(n.accepted(), None);
++    n.finish_without_offer().unwrap();
++    assert_eq!(n.accepted(), Some([].as_slice()));
++    let mut n = Negotiation::new(manifest(false, "v", Flow::ToClient));
++    assert!(matches!(
++        n.finish_without_offer(),
++        Err(Error::Incompatible {
++            reason: Mismatch::Missing,
++            ..
++        })
++    ));
++}
++#[test]
++fn crossed_queries_and_frozen_offer() {
++    let m = manifest(false, "v", Flow::Bidirectional);
++    let mut a = Negotiation::new(m.clone());
++    let mut b = Negotiation::new(m);
++    let ao = a.receive(b.initial().unwrap()).unwrap().unwrap();
++    let bo = b.receive(a.initial().unwrap()).unwrap().unwrap();
++    assert_eq!(a.receive(Control::Query).unwrap(), None);
++    assert_eq!(a.receive(bo.clone()).unwrap(), None);
++    assert_eq!(b.receive(ao).unwrap(), None);
++    assert_eq!(a.accepted().unwrap().len(), 2);
++    assert_eq!(a.receive(bo), Err(Error::UnexpectedOffer));
++}
++#[test]
++fn one_sided_and_mismatch_matrix() {
++    for optional in [true, false] {
++        for peer_optional in [true, false] {
++            for (registration, phase) in [
++                (RegistrationPhase::Configuration, Phase::Configuration),
++                (RegistrationPhase::Play, Phase::Play),
++            ] {
++                for (version, flow, reason) in [
++                    ("other", Flow::ToClient, Mismatch::Version),
++                    ("v", Flow::ToServer, Mismatch::Direction),
++                ] {
++                    let l = manifest_for(registration, optional, "v", Flow::ToClient);
++                    let p = manifest_for(registration, peer_optional, version, flow);
++                    assert_eq!(
++                        intersect(&l, &p),
++                        Err(Error::Incompatible {
++                            phase,
++                            id: "test:data".into(),
++                            reason,
++                            local: Some(("v".into(), Flow::ToClient)),
++                            peer: Some((version.into(), flow)),
++                        })
++                    );
++                    assert_eq!(
++                        intersect(&p, &l),
++                        Err(Error::Incompatible {
++                            phase,
++                            id: "test:data".into(),
++                            reason,
++                            local: Some((version.into(), flow)),
++                            peer: Some(("v".into(), Flow::ToClient)),
++                        })
++                    );
++                }
++            }
++        }
++        let m = manifest(optional, "v", Flow::ToClient);
++        for (l, p) in [(&m, &Manifest::default()), (&Manifest::default(), &m)] {
++            assert_eq!(intersect(l, p).is_ok(), optional);
++        }
++        let mut empty = Negotiation::new(Manifest::default());
++        assert!(matches!(
++            empty.receive(Control::Query).unwrap(),
++            Some(Control::Offer(_))
++        ));
++        assert_eq!(empty.receive(Control::Query).unwrap(), None);
++    }
++}
++#[test]
++fn codec_limits_and_malformed() {
++    let offer = Control::Offer(manifest(true, &"v".repeat(1000), Flow::ToServer));
++    let bytes = offer.encode().unwrap();
++    assert_eq!(Control::decode(&bytes).unwrap(), offer);
++    assert_eq!(
++        Control::decode(&vec![0; MAX_MANIFEST_BYTES + 1]),
++        Err(Error::MetadataTooLarge)
++    );
++    assert_eq!(
++        Control::decode(&[0, RAW_PROTOCOL, 1]),
++        Err(Error::TrailingBytes)
++    );
++    assert_eq!(Control::decode(&[3]), Err(Error::InvalidFlags));
++    let mut w = Writer::new();
++    w.u8(1);
++    w.u8(RAW_PROTOCOL);
++    w.varint(4097);
++    assert_eq!(Control::decode(&w.data), Err(Error::TooManyRecords));
++    let mut w = Writer::new();
++    w.u8(1);
++    w.u8(RAW_PROTOCOL);
++    w.varint(1);
++    w.u8(0);
++    w.varint(98302);
++    assert!(matches!(Control::decode(&w.data), Err(Error::Codec(_))));
++    let mut w = Writer::new();
++    w.u8(1);
++    w.u8(RAW_PROTOCOL);
++    w.varint(2);
++    for _ in 0..2 {
++        w.u8(0);
++        w.string("test:a");
++        w.u8(0);
++        w.string("v");
++        w.u8(1);
++    }
++    assert!(matches!(
++        Control::decode(&w.data),
++        Err(Error::Duplicate { .. })
++    ));
++    let mut invalid = w.data.clone();
++    invalid[3] = 7;
++    assert_eq!(Control::decode(&invalid), Err(Error::InvalidFlags));
++    let mut b = Manifest::builder();
++    assert!(matches!(
++        b.register(RegistrationPhase::Play, "Bad:id", Flow::ToClient, "v", true),
++        Err(Error::InvalidId(_))
++    ));
++    assert_eq!(
++        b.register(
++            RegistrationPhase::Play,
++            "test:a",
++            Flow::ToClient,
++            "  ",
++            true
++        ),
++        Err(Error::InvalidVersion)
++    );
++}
++#[test]
++fn stable_order_and_long_identifiers() {
++    let mut b = Manifest::builder();
++    b.register(
++        RegistrationPhase::Play,
++        &format!("test:{}", "a".repeat(200)),
++        Flow::ToServer,
++        "v",
++        true,
++    )
++    .unwrap();
++    b.register(
++        RegistrationPhase::Configuration,
++        "test:z",
++        Flow::ToClient,
++        "v",
++        true,
++    )
++    .unwrap();
++    let m = b.finish().unwrap();
++    assert_eq!(m.entries()[0].phase(), Phase::Configuration);
++    assert_eq!(
++        Control::decode(&Control::Offer(m.clone()).encode().unwrap()).unwrap(),
++        Control::Offer(m)
++    );
++}
++
++#[test]
++fn builder_bounds_before_storing() {
++    let mut b = Manifest::builder();
++    for i in 0..MAX_RECORDS {
++        b.register(
++            RegistrationPhase::Play,
++            &format!("test:p{i}"),
++            Flow::ToClient,
++            "v",
++            true,
++        )
++        .unwrap();
++    }
++    assert_eq!(
++        b.register(
++            RegistrationPhase::Play,
++            "test:overflow",
++            Flow::ToClient,
++            "v",
++            true
++        ),
++        Err(Error::TooManyRecords)
++    );
++    assert_eq!(b.finish().unwrap().entries().len(), MAX_RECORDS);
++    let mut b = Manifest::builder();
++    let version = "v".repeat(MAX_STRING);
++    let mut stored = 0;
++    loop {
++        match b.register(
++            RegistrationPhase::Play,
++            &format!("test:p{stored}"),
++            Flow::ToClient,
++            &version,
++            true,
++        ) {
++            Ok(()) => stored += 1,
++            Err(Error::MetadataTooLarge) => break,
++            other => panic!("unexpected {other:?}"),
++        }
++    }
++    let m = b.finish().unwrap();
++    assert_eq!(m.entries().len(), stored);
++    assert!(Control::Offer(m).encode().unwrap().len() <= MAX_MANIFEST_BYTES);
++}
++
++#[test]
++fn first_offer_replies_and_freezes_without_query() {
++    let m = manifest(true, "v", Flow::ToServer);
++    let mut n = Negotiation::new(m.clone());
++    assert_eq!(
++        n.receive(Control::Offer(m.clone())).unwrap(),
++        Some(Control::Offer(m))
++    );
++    assert_eq!(n.accepted().unwrap().len(), 2);
++    n.finish_without_offer().unwrap();
++    assert_eq!(n.accepted().unwrap().len(), 2);
++}
++
++#[test]
++fn horizon_protocol_mark_is_required_independently_of_declarations() {
++    for local in [Manifest::default(), manifest(true, "v", Flow::ToServer)] {
++        {
++            let mut n = Negotiation::new(local.clone());
++            n.require_protocol();
++            assert_eq!(
++                n.finish_without_offer(),
++                Err(Error::MissingProtocolResponse)
++            );
++            for tag in [0, 1] {
++                assert_eq!(
++                    Control::decode(&[tag, RAW_PROTOCOL + 1]),
++                    Err(Error::ProtocolVersion {
++                        peer: Some(RAW_PROTOCOL + 1)
++                    })
++                );
++                assert_eq!(
++                    Control::decode(&[tag]),
++                    Err(Error::ProtocolVersion { peer: None })
++                );
++            }
++            let mut vanilla = Negotiation::new(local.clone());
++            assert_eq!(vanilla.finish_without_offer(), Ok(()));
++        }
++    }
++}
++#[test]
++fn a_silent_horizon_server_is_admitted_with_nothing_negotiated() {
++    for local in [Manifest::default(), manifest(true, "v", Flow::ToServer)] {
++        let mut n = Negotiation::new(local);
++        n.require_protocol();
++        assert_eq!(n.finish_allowing_silent_peer(), Ok(true));
++        assert_eq!(n.accepted(), Some([].as_slice()));
++        // A vanilla peer is not reported as a silent Horizon one.
++        let mut n = Negotiation::new(manifest(true, "v", Flow::ToServer));
++        assert_eq!(n.finish_allowing_silent_peer(), Ok(false));
++        assert_eq!(n.accepted(), Some([].as_slice()));
++    }
++    // A required declaration still refuses, as with a vanilla peer.
++    let mut n = Negotiation::new(manifest(false, "v", Flow::ToServer));
++    n.require_protocol();
++    assert!(matches!(
++        n.finish_allowing_silent_peer(),
++        Err(Error::Incompatible {
++            reason: Mismatch::Missing,
++            ..
++        })
++    ));
++}
++#[test]
++fn a_server_that_answers_keeps_every_check() {
++    let local = manifest(true, "v", Flow::ToServer);
++    // Answered in full: the same intersection as without the fallback.
++    let mut n = Negotiation::new(local.clone());
++    n.require_protocol();
++    n.receive(Control::Offer(local.clone())).unwrap();
++    assert_eq!(n.finish_allowing_silent_peer(), Ok(false));
++    // One entry in each phase.
++    assert_eq!(n.accepted().unwrap().len(), 2);
++    // A Query without the Offer is still a missing response.
++    let mut n = Negotiation::new(local.clone());
++    n.require_protocol();
++    n.receive(Control::Query).unwrap();
++    assert_eq!(
++        n.finish_allowing_silent_peer(),
++        Err(Error::MissingProtocolResponse)
++    );
++    // A mismatched Offer is still refused.
++    let mut n = Negotiation::new(local);
++    n.require_protocol();
++    assert!(matches!(
++        n.receive(Control::Offer(manifest(true, "other", Flow::ToServer))),
++        Err(Error::Incompatible {
++            reason: Mismatch::Version,
++            ..
++        })
++    ));
++}
++#[test]
++fn another_typed_schema_is_refused_when_required_and_absent_when_optional() {
++    let two = "1+payload-schema.0000000000000002";
++    let one = "1+payload-schema.0000000000000001";
++    let required = intersect(
++        &manifest(false, two, Flow::ToServer),
++        &manifest(false, one, Flow::ToServer),
++    );
++    assert!(matches!(
++        required,
++        Err(Error::Incompatible { reason: Mismatch::Schema, local: Some((ref local, _)), peer: Some((ref peer, _)), .. })
++            if local == two && peer == one
++    ));
++    // One required end still refuses: its peer cannot read what it requires.
++    assert!(
++        intersect(
++            &manifest(true, two, Flow::ToServer),
++            &manifest(false, one, Flow::ToServer)
++        )
++        .is_err()
++    );
++    assert_eq!(
++        intersect(
++            &manifest(true, two, Flow::ToServer),
++            &manifest(true, one, Flow::ToServer)
++        ),
++        Ok(vec![])
++    );
++    // Another application version stays a version mismatch, optional or not.
++    assert!(matches!(
++        intersect(
++            &manifest(true, two, Flow::ToServer),
++            &manifest(true, "2+payload-schema.0000000000000002", Flow::ToServer)
++        ),
++        Err(Error::Incompatible {
++            reason: Mismatch::Version,
++            ..
++        })
++    ));
++}
++#[test]
++fn peer_negotiated_is_true_only_after_matching_offer() {
++    let local = manifest(true, "v", Flow::ToServer);
++
++    // Matched offer (including empty manifest offer): peer_negotiated is true.
++    let mut matched = Negotiation::new(local.clone());
++    assert!(!matched.peer_negotiated());
++    matched.receive(Control::Query).unwrap();
++    assert!(!matched.peer_negotiated());
++    matched
++        .receive(Control::Offer(Manifest::default()))
++        .unwrap();
++    assert!(matched.peer_negotiated());
++
++    // Vanilla peer finishing without offer: peer_negotiated stays false.
++    let mut vanilla = Negotiation::new(local.clone());
++    vanilla.finish_without_offer().unwrap();
++    assert!(!vanilla.peer_negotiated());
++
++    // Silent pre-negotiation server: peer_negotiated stays false.
++    let mut silent = Negotiation::new(local);
++    silent.require_protocol();
++    assert_eq!(silent.finish_allowing_silent_peer(), Ok(true));
++    assert!(!silent.peer_negotiated());
++}
++
++#[test]
++fn peer_offer_checks_namespace_and_path_separately() {
++    let offer = |id: &str| {
++        let mut w = Writer::new();
++        w.u8(1);
++        w.u8(RAW_PROTOCOL);
++        w.varint(1);
++        w.u8(0);
++        w.string(id);
++        w.u8(0);
++        w.string("1");
++        w.u8(1);
++        Control::decode(&w.data)
++    };
++    assert!(offer("hud_mod:menu/zoom-in.v2").is_ok());
++    for id in [
++        "bad/name:abc",
++        "hud:CAPS",
++        "a:b:c",
++        "a:",
++        ":b",
++        "unqualified",
++    ] {
++        assert!(matches!(offer(id), Err(Error::InvalidId(_))));
++    }
++}

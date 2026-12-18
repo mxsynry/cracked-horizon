@@ -6,6 +6,9 @@ on:
       platform:
         type: string
         default: both
+      companions:
+        type: boolean
+        default: true
     secrets:
       ANDROID_DEV_KEYSTORE_BASE64:
         required: false
@@ -14,7 +17,7 @@ on:
       platform:
         description: Mobile app to build
         type: choice
-        options: [both, android, ios]
+        options: [both, android, ios, starling]
         default: both
       companions:
         description: Also build the Vanilla Java companions
@@ -30,7 +33,7 @@ env:
 jobs:
   java:
     name: Amethyst
-    if: github.event_name == 'workflow_dispatch' && inputs.companions
+    if: inputs.companions && inputs.platform != 'starling'
     uses: ./.github/workflows/vanilla-mobile.yml
     with:
       platform: ${{ inputs.platform }}
@@ -88,8 +91,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: source -> .local/ci-target
+          save-if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
           shared-key: horizon-mobile-android-arm64
-          cache-on-failure: true
       - name: Restore Android signing identity
         env:
           DEV_KEYSTORE: ${{ github.event_name != 'pull_request' && secrets.ANDROID_DEV_KEYSTORE_BASE64 || '' }}
@@ -109,6 +112,9 @@ jobs:
       - name: Build and audit the public APK
         run: |
           set -euo pipefail
+          rustc --edition=2024 --test crates/horizon-client/src/android/device_math.rs -o "$RUNNER_TEMP/sensor-tests"
+          "$RUNNER_TEMP/sensor-tests"
+          cargo test --locked -p horizon-protocol --lib payload_negotiation
           python3 tools/android_prepare.py --java-home "$JAVA_HOME"
           python3 tools/android_build.py --abi arm64-v8a --public --profile fast \
             --sdk "$ANDROID_HOME" --java-home "${JAVA_HOME_17_X64:-$JAVA_HOME}" --gradle "$(command -v gradle)" \
@@ -121,6 +127,99 @@ jobs:
         with:
           name: Horizon-Mobile-Android-arm64
           path: source/dist/Horizon-Mobile-Android-arm64*
+          if-no-files-found: error
+          compression-level: 0
+
+  starling:
+    name: Starling on Horizon · Android ARM64 APK
+    if: inputs.platform == 'both' || inputs.platform == 'android' || inputs.platform == 'starling'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_QUICK_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: distribution
+          sparse-checkout: |
+            mobile
+            launcher/Cargo.toml
+          sparse-checkout-cone-mode: false
+      - name: Read Horizon and Starling revisions
+        id: pin
+        working-directory: distribution
+        run: |
+          python3 mobile/build_sources.py starling pin "$GITHUB_OUTPUT"
+          echo "HORIZON_ANDROID_VERSION_CODE=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
+          python3 -c 'import tomllib; print("HORIZON_ANDROID_VERSION=" + tomllib.load(open("launcher/Cargo.toml", "rb"))["package"]["version"])' >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: ${{ steps.pin.outputs.repository }}
+          ref: ${{ steps.pin.outputs.revision }}
+          path: source
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: ${{ steps.pin.outputs.overlay_repository }}
+          ref: ${{ steps.pin.outputs.overlay_revision }}
+          path: starling
+      - name: Stage the Android launcher and engine
+        run: python3 ../distribution/mobile/build_sources.py starling stage . "$GITHUB_SHA" --overlay ../starling
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Install Android and Rust tools
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)
+          fi
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-36' 'build-tools;35.0.0' 'ndk;28.2.13676358'
+          bash tools/ci/rustup_install.sh --profile minimal --component rust-src --target aarch64-linux-android --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: source -> target
+          save-if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+          shared-key: starling-horizon-arm64
+      - name: Build and verify the Starling APK
+        env:
+          DEV_KEYSTORE: ${{ github.event_name != 'pull_request' && secrets.ANDROID_DEV_KEYSTORE_BASE64 || '' }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$DEV_KEYSTORE" ]]; then
+            umask 077
+            HORIZON_ANDROID_KEYSTORE=$(mktemp "$RUNNER_TEMP/starling-key.XXXXXX")
+            export HORIZON_ANDROID_KEYSTORE
+            trap 'rm -f "$HORIZON_ANDROID_KEYSTORE"' EXIT
+            printf '%s' "$DEV_KEYSTORE" | base64 --decode > "$HORIZON_ANDROID_KEYSTORE"
+            export HORIZON_ANDROID_STORE_PASSWORD=android HORIZON_ANDROID_KEY_ALIAS=androiddebugkey HORIZON_ANDROID_KEY_PASSWORD=android
+          fi
+          unset DEV_KEYSTORE
+          rustc --edition=2024 --test crates/horizon-client/src/ha_launcher/device_math.rs -o "$RUNNER_TEMP/sensor-tests"
+          "$RUNNER_TEMP/sensor-tests"
+          if [[ "$(cargo ndk --version 2>/dev/null || true)" != *3.5.4* ]]; then
+            cargo install cargo-ndk --version 3.5.4 --locked
+          fi
+          python3 packaging/android/build_apk.py --abi arm64-v8a --profile quick
+          apk="target/android/starling-$HORIZON_ANDROID_VERSION-arm64-v8a.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
+          python3 ../distribution/mobile/starling/verify_apk.py "$apk"
+          cp "$apk" dist/Horizon-Starling-Android-arm64.apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Horizon-Starling-Android-arm64
+          path: source/dist/Horizon-Starling-Android-arm64*
           if-no-files-found: error
           compression-level: 0
 
@@ -169,8 +268,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: source
+          save-if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
           shared-key: horizon-mobile-ios-arm64
-          cache-on-failure: true
       - name: Check Xcode and build the game
         run: |
           set -euo pipefail

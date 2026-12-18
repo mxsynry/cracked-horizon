@@ -268,3 +268,23 @@ fn invites_and_access_controls_go_through_the_api() {
     let sent: Value = serde_json::from_str(&seen[5].2).unwrap();
     assert_eq!(sent, limited);
 }
+
+#[test]
+fn status_allows_cli_diagnostics_and_top_level_addresses() {
+    let raw = b"\xef\xbb\xbfwarning: version skew\n{\"BackendState\":\"running\",\"TailscaleIPs\":[\"100.67.2.5\"],\"Self\":{}}\nwarning\n";
+    let State::Running(node) = parse_status(&status_json(raw).unwrap()) else {
+        panic!()
+    };
+    assert_eq!(node.address(26666), "100.67.2.5:26666");
+    assert_eq!(
+        tailnet_address(b"warning\n100.99.1.21\r\n").as_deref(),
+        Some("100.99.1.21")
+    );
+    for invalid in ["192.168.1.24", "100.63.255.255", "100.128.0.0", ""] {
+        assert!(tailnet_address(invalid.as_bytes()).is_none());
+    }
+    assert!(matches!(
+        parse_status(&json!({"BackendState": "Stopped", "TailscaleIPs": ["100.99.1.21"]})),
+        State::Off(_)
+    ));
+}

@@ -2490,12 +2490,11 @@ impl Accounts {
             ));
         }
         let outfit = crate::wardrobe::local_outfit_dir(&name);
-        if outfit.is_dir() {
-            env.push((
-                horizon_cosmetics::local::OUTFIT_ENV,
-                outfit.to_string_lossy().into_owned(),
-            ));
-        }
+        // Pass the folder even before the first equip so a running game can pick it up.
+        env.push((
+            horizon_cosmetics::local::OUTFIT_ENV,
+            outfit.to_string_lossy().into_owned(),
+        ));
         env
     }
 

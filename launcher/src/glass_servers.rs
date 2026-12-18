@@ -713,6 +713,10 @@ impl Launcher {
             .gap(px(24.))
             .p(px(20.))
             .child(here.relative())
+            .children(
+                (self.servers.tab != Tab::Settings)
+                    .then(|| self.port_controls(port, cx).relative()),
+            )
             .child(internet.relative());
         if status.running() && !status.players.is_empty() {
             let ops = self

@@ -3147,7 +3147,7 @@ version = "0.1.0"
 
 [[package]]
 name = "horizon-launcher"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "async-channel",
  "base64 0.22.1",

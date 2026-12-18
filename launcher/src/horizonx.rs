@@ -7,7 +7,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const SUPPORTED: bool = cfg!(all(
+pub const SUPPORTED: bool = COMPANION
+    || cfg!(all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        any(target_os = "macos", windows)
+    ));
+
+pub const COMPANION: bool = cfg!(all(
     target_arch = "x86_64",
     any(target_os = "linux", windows)
 ));
@@ -37,7 +43,7 @@ pub fn launch(package: &Path) -> Result<(), String> {
 }
 
 fn executable(root: &Path) -> Result<PathBuf, String> {
-    if !SUPPORTED {
+    if !COMPANION {
         return Err(tr("HorizonX publishes hosting builds for Windows and Linux x64.").into());
     }
     let suffix = std::env::consts::EXE_SUFFIX;

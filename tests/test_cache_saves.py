@@ -90,6 +90,11 @@ class CacheSaveTests(unittest.TestCase):
         # The commit is the run's own (a push, a dry run) or main's newest one with green checks
         # (release_train.py green_main_head, from main's push runs).
         "launcher.yml build",
+        # The desktop engine and mobile sources are pinned and only main writes the Rust caches.
+        "launcher-compile.yml build",
+        "mobile-build.yml android",
+        "mobile-build.yml starling",
+        "mobile-build.yml ios",
         # The head is the plan's checkout of the run's own commit; saves only on main: pinned by
         # tests/test_ci_runners.py HostedParityTests.test_only_mains_runs_save.
         "parity-hosted.yml run",
@@ -117,6 +122,19 @@ class CacheSaveTests(unittest.TestCase):
         self.assertGreater(callers, 0)
         nightly = yaml.safe_load((WORKFLOWS / "nightly-build.yml").read_text())["jobs"]["build"]
         self.assertIs(nightly["with"]["trusted"], False)
+
+    def test_fork_packages_only_save_from_main_at_pinned_revisions(self):
+        for name, job, saves in saving_jobs_with_other_code():
+            if not name.startswith(("launcher-compile.yml ", "mobile-build.yml ")):
+                continue
+            self.assertEqual([can_save(step) for step in saves], [
+                "${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}"
+            ], name)
+            for entry in job["steps"]:
+                if action(entry) == "actions/checkout" and "repository" in entry.get("with", {}):
+                    self.assertRegex(entry["with"]["ref"],
+                                     r"^(?:[0-9a-f]{40}|\$\{\{ steps\.pin\.outputs\.(?:overlay_)?revision \}\})$", name)
+                    self.assertFalse(entry["with"]["persist-credentials"], name)
 
     def test_the_launcher_builds_the_runs_own_commit_or_mains(self):
         decide = yaml.safe_load((WORKFLOWS / "launcher.yml").read_text())["jobs"]["decide"]

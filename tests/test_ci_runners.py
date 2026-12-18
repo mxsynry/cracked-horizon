@@ -61,9 +61,9 @@ def gnu_date() -> bool:
         return False
 
 
-# verify's parts: our checks runners only with SELF_HOSTED_CI=all, Blacksmith's otherwise.
+# verify's parts: our checks runners only with SELF_HOSTED_CI=all, GitHub's otherwise.
 ONLY_WITH_ALL = re.compile(r"^\$\{\{ vars\.SELF_HOSTED_CI == 'all' && fromJSON\('\[\"self-hosted\", \"linux\", "
-                           r"\"horizon-checks\"\]'\) \|\| 'blacksmith-\d+vcpu-ubuntu-2404' \}\}$")
+                           r"\"horizon-checks\"\]'\) \|\| 'ubuntu-24\.04' \}\}$")
 TRUSTED_WRITES = re.compile(r"^\s*(contents|actions|packages|id-token|deployments|attestations): write", re.M)
 # actions: write can start workflows too; cancel-on-close needs it to cancel runs and runs no checkout at all.
 CANCELS_RUNS = {"cancel-on-close.yml cancel"}
@@ -121,7 +121,10 @@ class OwnRunnerTests(unittest.TestCase):
             count += 1
             if ONLY_WITH_ALL.match(value):
                 continue
-            self.assertIn("vars.SELF_HOSTED_CI != 'off'", value, where)
+            if where == "ci.yml parity-scope":
+                self.assertIn("""contains(fromJSON('["all","light"]'), vars.SELF_HOSTED_CI)""", value, where)
+            else:
+                self.assertIn("vars.SELF_HOSTED_CI != 'off'", value, where)
             # Both labels select a GitHub-hosted or Blacksmith Ubuntu runner when our pools are disabled.
             self.assertRegex(value, r"\|\| '(?:ubuntu-(?:latest|24\.04)|blacksmith-\d+vcpu-ubuntu-2404)' \}\}$", where)
             if "checks" in pools:
@@ -253,10 +256,8 @@ class HostedParityTests(unittest.TestCase):
         # Sealing comes after the harnesses: on main only, whose code it is.
         self.assertGreater(self.names.index("Seal for the caches"), self.names.index("The shard's harnesses"))
         self.assertIn("needs.plan.outputs.saves == 'true'", self.step("Seal for the caches")["if"])
-        # Pushes to main and hand starts; never a pull request's event, which would run another's code beside the
-        # secrets (pull_request_target reports main's ref).
-        self.assertEqual(set(self.workflow[True]), {"workflow_dispatch", "push"})
-        self.assertEqual(self.workflow[True]["push"], {"branches": ["main"]})
+        # Only explicit dispatches can run with the private parity data.
+        self.assertEqual(set(self.workflow[True]), {"workflow_dispatch"})
         # The default branch's commit, resolved in the plan job, where no cache entry is restored.
         trusted = self.step("The commit of the trusted scripts", self.plan)
         self.assertEqual(trusted["env"]["DEFAULT"], "${{ github.event.repository.default_branch }}")
@@ -1191,7 +1192,7 @@ class NativeClippyTests(unittest.TestCase):
         self.assertEqual(parsed["runs-on"], "${{ matrix.runner }}")
         self.assertEqual(parsed["strategy"]["matrix"]["include"], [
             {"os": "windows-latest", "runner": "windows-latest"},
-            {"os": "macos-15", "runner": "blacksmith-6vcpu-macos-15"},
+            {"os": "macos-15", "runner": "macos-15"},
         ])
         self.assertIn("contents: read", native)
         self.assertIn("persist-credentials: false", native)

@@ -24,24 +24,92 @@ def release_catalog() -> bytes:
     return ("\n".join(versions) + "\n").encode("ascii")
 
 
-def stage(platform: str, source: Path, distribution_revision: str) -> None:
-    pin = PLATFORMS[platform]
+def check_revision(source: Path, pin: dict) -> None:
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
     if head != pin["revision"]:
         raise SystemExit(f"Expected {pin['repository']} at {pin['revision']}, found {head}")
-    catalog = release_catalog()
-    destination = source / pin["catalog"]
-    if destination.exists() or destination.is_symlink():
-        raise SystemExit(f"Release catalog would overwrite {destination}")
+
+
+def stage_overlay(source: Path, overlay: Path, pin: dict) -> str:
+    """Import only explicitly selected files from the pinned Android fork."""
+    check_revision(overlay, pin)
+    manifest = (MOBILE / pin["files"]).read_bytes()
+    paths = json.loads(manifest)
+    if not paths or len(paths) != len(set(paths)):
+        raise SystemExit("Expected distinct Starling source files")
+    tree = subprocess.check_output(["git", "ls-tree", "-r", "-z", "HEAD"], cwd=overlay)
+    tracked = {}
+    for row in tree.rstrip(b"\0").split(b"\0"):
+        if not row:
+            continue
+        metadata, path = row.split(b"\t", 1)
+        mode, kind, digest = metadata.decode("ascii").split()
+        if kind == "blob" and mode in ("100644", "100755"):
+            tracked[path.decode("utf-8")] = (mode, digest)
+    # Check the entire selection before writing. Never follow a link in a
+    # destination ancestor or overwrite local files in a developer checkout.
+    files = []
+    targets = set()
+    for name in paths:
+        if name not in tracked or ".." in Path(name).parts or Path(name).is_absolute():
+            raise SystemExit(f"Invalid overlay source {name}")
+        target = name
+        for prefix, folder in pin.get("relocations", {}).items():
+            if name.startswith(prefix):
+                target = folder + name.removeprefix(prefix)
+                break
+        relative = Path(target)
+        if (relative.is_absolute() or ".." in relative.parts or ".git" in relative.parts
+                or relative.as_posix() in targets):
+            raise SystemExit(f"Invalid overlay destination {target}")
+        targets.add(relative.as_posix())
+        destination = source / relative
+        if (destination.exists() or destination.is_symlink()
+                or any(parent.is_file() for parent in destination.parents)
+                or destination.parent.resolve() != source.resolve() / relative.parent):
+            raise SystemExit(f"Overlay would overwrite or redirect {destination}")
+        mode, digest = tracked[name]
+        original = overlay / name
+        if (not original.is_file() or original.is_symlink()
+                or original.parent.resolve() != overlay.resolve() / Path(name).parent):
+            raise SystemExit(f"Overlay source is missing or redirected: {name}")
+        data = original.read_bytes()
+        actual = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+        if actual != digest:
+            raise SystemExit(f"Modified overlay source {name}")
+        files.append((destination, mode, data))
+    for destination, mode, data in files:
+        destination.parent.mkdir(exist_ok=True, parents=True)
+        with destination.open("xb") as output:
+            output.write(data)
+        destination.chmod(0o755 if mode == "100755" else 0o644)
+    subprocess.run(["git", "add", "--sparse", "-f", "--", *sorted(targets)], cwd=source, check=True)
+    return hashlib.sha256(manifest).hexdigest()
+
+
+def stage(platform: str, source: Path, distribution_revision: str, overlay: Path | None = None) -> None:
+    pin = PLATFORMS[platform]
+    check_revision(source, pin)
+    details = dict(pin, distribution_revision=distribution_revision)
+    if "catalog" in pin:
+        catalog = release_catalog()
+        destination = source / pin["catalog"]
+        if destination.exists() or destination.is_symlink():
+            raise SystemExit(f"Release catalog would overwrite {destination}")
+    if "overlay" in pin:
+        if overlay is None:
+            raise SystemExit(f"{platform} requires --overlay pointing to its pinned checkout")
+        details["overlay_sha256"] = stage_overlay(source, overlay, pin["overlay"])
+    baseline = subprocess.check_output(["git", "write-tree"], cwd=source, text=True).strip()
     paths = [MOBILE / patch["file"] for patch in pin["patches"]]
     subprocess.run(["git", "apply", "--index", "--whitespace=error", *paths], cwd=source, check=True)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_bytes(catalog)
-    subprocess.run(["git", "add", "-f", "--sparse", "--", pin["catalog"]], cwd=source, check=True)
-    subprocess.run(["git", "diff", "--cached", "--check"], cwd=source, check=True)
-
-    details = dict(pin, distribution_revision=distribution_revision)
-    details["catalog_sha256"] = hashlib.sha256(catalog).hexdigest()
+    if "catalog" in pin:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(catalog)
+        subprocess.run(["git", "add", "-f", "--sparse", "--", pin["catalog"]], cwd=source, check=True)
+        details["catalog_sha256"] = hashlib.sha256(catalog).hexdigest()
+    subprocess.run(["git", "diff", "--cached", "--check", baseline], cwd=source, check=True)
+    details["source_tree"] = subprocess.check_output(["git", "write-tree"], cwd=source, text=True).strip()
     details["patches"] = [
         dict(patch, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
         for patch, path in zip(pin["patches"], paths, strict=True)
@@ -50,7 +118,13 @@ def stage(platform: str, source: Path, distribution_revision: str) -> None:
     dist.mkdir(exist_ok=True)
     with ZipFile(dist / f"{pin['artifact']}-build-info.zip", "w", ZIP_DEFLATED) as archive:
         archive.writestr("BUILD.json", json.dumps(details, indent=2) + "\n")
-        archive.writestr("vanilla/releases.txt", catalog)
+        if "catalog" in pin:
+            archive.writestr("vanilla/releases.txt", catalog)
+        if "overlay" in pin:
+            manifest = pin["overlay"]["files"]
+            archive.write(MOBILE / manifest, manifest)
+        for notice in pin.get("licenses", []):
+            archive.write(MOBILE / notice, notice)
         archive.write(MOBILE / "build_sources.py", "build_sources.py")
         archive.write(MOBILE / "sources.json", "sources.json")
         if platform == "vanilla-android":
@@ -74,10 +148,14 @@ if __name__ == "__main__":
     apply = commands.add_parser("stage")
     apply.add_argument("source", type=Path)
     apply.add_argument("distribution_revision")
+    apply.add_argument("--overlay", type=Path)
     args = cli.parse_args()
     if args.command == "pin":
         with args.github_output.open("a", encoding="utf-8") as output:
             for key in ("repository", "revision"):
                 output.write(f"{key}={PLATFORMS[args.platform][key]}\n")
+            if "overlay" in PLATFORMS[args.platform]:
+                for key in ("repository", "revision"):
+                    output.write(f"overlay_{key}={PLATFORMS[args.platform]['overlay'][key]}\n")
     else:
-        stage(args.platform, args.source, args.distribution_revision)
+        stage(args.platform, args.source, args.distribution_revision, args.overlay)

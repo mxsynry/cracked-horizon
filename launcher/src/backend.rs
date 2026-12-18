@@ -3398,6 +3398,7 @@ pub fn client_command(tag: &str) -> Command {
     crate::telemetry::ping_only_if_allowed(&mut cmd, !Settings::load().ping_off);
     cmd.current_dir(&home)
         .env("HORIZON_HOME", &home)
+        .env_remove(horizon_cosmetics::local::OUTFIT_ENV)
         .env_remove("HORIZON_ACCOUNT_SESSIONS")
         .arg("--resources")
         .arg(resources(tag));
@@ -3417,10 +3418,47 @@ pub fn client_command(tag: &str) -> Command {
     cmd
 }
 
+pub(crate) fn packaged_files() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    if cfg!(target_os = "macos") && dir.ends_with("Contents/MacOS") {
+        return Some(dir.parent()?.join("Resources"));
+    }
+    Some(dir.to_owned())
+}
+
+/// Use the matching fork for the current standard installation. Older pins, imports,
+/// native mod builds and checkouts need the program installed alongside their resources.
+fn bundled_client(tag: &str) -> Option<PathBuf> {
+    let path = packaged_files()?.join("game").join(CLIENT);
+    if !path.is_file()
+        || std::env::var_os("HORIZON_USE_INSTALLED_GAME").is_some()
+        || !standard_release(tag)
+        || crate::developer_install::uses_developer(tag)
+        || crate::build_import::about(tag).is_some()
+        || crate::native_mods::about(tag).is_some()
+        || game_version(tag) != horizon_platform::version::VANILLA_VERSION
+    {
+        return None;
+    }
+    let current = installed().into_iter().find(|candidate| {
+        standard_release(candidate)
+            && game_version(candidate) == horizon_platform::version::VANILLA_VERSION
+    });
+    (current.as_deref() == Some(tag)).then_some(path)
+}
+
+fn standard_release(tag: &str) -> bool {
+    is_game_tag(tag) || crate::nightly::date_of(tag).is_some()
+}
+
 /// The game's program: on macOS the one inside the version's Horizon.app, so the Dock and Cmd+Tab
 /// show Horizon's name and icon (game_app.rs); the bare binary elsewhere, or if that fails.
 pub(crate) fn client_program(tag: &str) -> PathBuf {
     let dir = version_dir(tag);
+    if let Some(path) = bundled_client(tag) {
+        return path;
+    }
     #[cfg(target_os = "macos")]
     match crate::game_app::ensure(&dir) {
         Ok(program) => return program,
@@ -7023,6 +7061,15 @@ mod tests {
             own_tag_of(None, None),
             format!("launcher@{}", env!("CARGO_PKG_VERSION"))
         );
+    }
+
+    #[test]
+    fn bundled_game_only_targets_standard_releases() {
+        assert!(standard_release("v1.4.4"));
+        assert!(standard_release("nightly-2026-11-22-f1bb66f"));
+        for tag in ["native-build", "imported", "developer", "launcher-v1.4.4"] {
+            assert!(!standard_release(tag));
+        }
     }
 
     /// The update path to 0.2 (docs/versioning.md): launchers from before it take the last

@@ -1,13 +1,6 @@
 name: Vanilla Java companions
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'mobile/vanilla/**'
-      - 'mobile/sources.json'
-      - 'mobile/build_sources.py'
-      - '.github/workflows/vanilla-mobile.yml'
   workflow_call:
     inputs:
       platform:
@@ -30,7 +23,7 @@ permissions:
 jobs:
   android:
     name: Vanilla Java APK
-    if: github.event_name == 'push' || inputs.platform == 'both' || inputs.platform == 'android'
+    if: inputs.platform == 'both' || inputs.platform == 'android'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     defaults:
@@ -133,7 +126,7 @@ jobs:
 
   ios:
     name: Vanilla Java IPA
-    if: github.event_name == 'push' || inputs.platform == 'both' || inputs.platform == 'ios'
+    if: inputs.platform == 'both' || inputs.platform == 'ios'
     runs-on: macos-26
     timeout-minutes: 90
     defaults:

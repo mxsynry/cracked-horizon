@@ -1,14 +1,15 @@
 # Mobile builds and hosting sources
 
-**launcher compile** builds the Android ARM64 APK and unsigned iPhone and iPad IPA alongside the desktop archives. Each mobile job checks out its pinned source, applies the patches under `mobile/`, compiles the app and runs the port's package audit. The release includes the two apps, their build information and a shared `SHA256SUMS` file. [Launcher compile](https://github.com/mxsynry/cracked-horizon/actions/workflows/launcher-compile.yml)
+[**launcher compile**](https://github.com/mxsynry/cracked-horizon/actions/workflows/launcher-compile.yml) packages Horizon Mobile for Android and iOS, Starling for Android and the two Amethyst Java companions. Each app has its own build information archive with source pins, patches and notices. The release includes a shared `SHA256SUMS` file.
 
 ## Build just the mobile apps
 
-Open [Horizon mobile build](https://github.com/mxsynry/cracked-horizon/actions/workflows/mobile-build.yml), select **Run workflow** on `main`, and choose `both`, `android` or `ios`. Leave **Also build the Vanilla Java companions** checked for the complete set. Each successful job uploads a separate artifact. This workflow runs independently of the desktop jobs and leaves releases unchanged.
+Open [Horizon mobile build](https://github.com/mxsynry/cracked-horizon/actions/workflows/mobile-build.yml), select **Run workflow** on `main`, and choose `both`, `android`, `ios` or `starling`. Android includes Starling. Choose `starling` to build only that APK. Leave **Also build the Vanilla Java companions** checked for the complete set. Each successful job uploads a separate artifact. This workflow runs independently of the desktop jobs and leaves releases unchanged.
 
 | Device | Native launcher | Optional Java companion |
 | --- | --- | --- |
 | Android ARM64 | `Horizon-Mobile-Android-arm64.apk` | `Horizon-Vanilla-Android.apk` |
+| Android ARM64, Starling | `Horizon-Starling-Android-arm64.apk` | — |
 | iPhone or iPad | `Horizon-Mobile-iOS-unsigned.ipa` | `Horizon-Vanilla-iOS.ipa` |
 
 Download and unzip the artifacts for your device. Install the two apps side by side. Sign both IPAs for the device and keep the companion’s URL scheme. Use the same signing identity for future updates to retain app data. Back up worlds before uninstalling any app.
@@ -25,7 +26,7 @@ Open **Play → Vanilla**. The menu is accessible before the native game files a
 
 ### Build the Java companions separately
 
-[Vanilla Java companions](https://github.com/mxsynry/cracked-horizon/actions/workflows/vanilla-mobile.yml) runs on changes to the companion sources and release catalog on `main`. It also accepts manual builds. Its artifacts are independent of the seven native and desktop builds. GitHub requires sign-in to download Actions artifacts.
+[Vanilla Java companions](https://github.com/mxsynry/cracked-horizon/actions/workflows/vanilla-mobile.yml) runs as part of the launcher build and accepts manual builds. GitHub requires sign-in to download Actions artifacts.
 
 Both companions use the AngelAuraMC source revisions referenced by [Amethyst Offline](https://github.com/DumDum192/Amethyst-Offline/tree/d915ec3d59c4937b0a0407ca1c31d420697a7012). The iOS build includes its Mach header and linker fixes. The upstream Amethyst account and installation flows are preserved.
 
@@ -36,6 +37,20 @@ Both companions use the AngelAuraMC source revisions referenced by [Amethyst Off
 
 The receiving apps accept only `horizonvanilla://play/<release>` entries from [the shared list](../mobile/vanilla/releases.txt). Each profile uses `horizon-vanilla-<release>` inside Amethyst. The picker never executes a command or starts a game from an incoming URL. To update the catalog, check each ID against [Mojang’s release manifest](https://piston-meta.mojang.com/mc/game/version_manifest_v2.json) and rebuild the launcher and companion together. The companion APK includes a Java 8 runtime built from [OpenJDK releases](https://github.com/AngelAuraMC/angelauramc-openjdk-build/releases/tag/download_jre8). The IPA includes Amethyst’s Java runtimes.
 
+## Controls and compatibility
+
+Enable **Gyroscope aiming** in the iOS touch settings and adjust sensitivity there. iOS uses Core Motion and can fall back to raw gyroscope readings. The iOS launcher and in-game controls use the system's Liquid Glass effects on iOS 26 where available. The game keeps its original controls when Reduce Transparency is enabled.
+
+Android prefers the calibrated gyroscope. It can also use a bias-corrected uncalibrated gyroscope or a rotation vector on supported devices. Neither platform can provide motion input on hardware without a compatible sensor.
+
+Horizon Mobile carries the Horizon payload handshake for compatible servers. A server can still require an authenticated account or a particular game version. Changing the launcher version does not change the network protocol.
+
+## Starling for Android
+
+The ARM64 app uses Horizon [`0dcc114b`](https://github.com/horizon-rust/horizon/commit/0dcc114b8d4c29d5f7a3ce398f6ee67eabe93674) and selected [MIT-licensed Starling sources](https://github.com/starling-client/starling/tree/97dd36553a67cbd7af3038603464f7725b9efaa0). The build checks the source files against the pinned Git tree and applies the [engine patch](../mobile/starling/engine.patch). See the [file list](../mobile/starling/files.json) and [notices](../mobile/licenses/Starling-NOTICES.md).
+
+The app uses `dev.horizonoffline.starling` and its own `HorizonStarling` folder. The APK includes the Horizon WebAssembly standard library for compatible mods. Java Edition mod jars require a Java runtime and a compatible loader. Native libraries must match the engine and device ABI.
+
 ## Source revisions
 
 The table compares the reviewed mobile branches to the upstream revision used during the mobile review, `35b7fc87`, using GitHub's comparison API. A dash means GitHub could not compare the two histories. [Horizon upstream](https://github.com/horizon-rust/horizon/commit/35b7fc87da9f7b794d714b1be8f3a265620a6199)
@@ -44,7 +59,7 @@ The table compares the reviewed mobile branches to the upstream revision used du
 | --- | ---: | ---: | --- |
 | [Horizon Android](https://github.com/GoyDevv/Horizon-Android/tree/5ad955a955f3c8ab63da3b7e0cbd26924f38e964) | — | — | Android build base. It already includes support for GPUs with four shader bind groups. |
 | [JuanLuci's Starling Android](https://github.com/JuanLuci/starling/tree/7c38f33) | 366 | 35,558 | Adapted the fallback for shader packs that load zero passes. |
-| [Starling](https://github.com/starling-client/starling/tree/f7104d9) | 927 | 4,278 | Reviewed its native mod build changes and current license. The Android build uses the Horizon Android mod loader. |
+| [Starling](https://github.com/starling-client/starling/tree/f7104d9) | 927 | 4,278 | Reviewed its native mod build changes and current license. The separate Starling APK uses the earlier MIT revision listed above. |
 | [Horizon for iOS](https://github.com/Kelly-Inc/horizon-ios/tree/cd2fbebaac98c43dcaa9492e139bc787617895ff) | 348 | 2,430 | iOS build base. It already includes ProMotion support and the iOS system DNS resolver. |
 | [Cheezer's Horizon Mobile](https://github.com/CheezerOrg/horizon-mobile/tree/1257f1a) | 29 | 23,326 | Ported the game window's status bar and home indicator settings. |
 | [Horizon Pocket Edition](https://github.com/shopifygav222/horizon-pocket-edition-ios/tree/918e42f) | — | — | Reviewed its touch art and frame pacing. The iOS build uses its base port's touch renderer and vanilla widget art. |
@@ -56,4 +71,4 @@ Android release APKs use the development package ID. Set `ANDROID_DEV_KEYSTORE_B
 
 ## HorizonsX server engine
 
-The Windows and Linux x64 desktop archives contain the HorizonsX 0.3.5 dedicated engine for Minecraft 26.3. HorizonsX keeps its own repository and engine subtree. The integration pins the exact binary revision, checks its SHA-256, and exercises dedicated startup flags before packaging. The existing Horizon supervisor continues to handle local server settings, backups, and updates. [HorizonsX engine source](https://github.com/SaphirePay/HorizonX/tree/d901cc9e0fecb118641b9ea5b5c6136b92c7e9e6/horizonsx)
+All five desktop packages include HorizonsX 0.3.5 for Minecraft 26.3. Windows x64 and Linux x64 use the pinned, checksum-verified binaries. Both Macs and Windows ARM64 compile the engine from the pinned source and embed its digest in the launcher. Packaging checks the architecture and startup API. The Horizon supervisor manages server settings and backups. Mobile packages omit the dedicated engine. [HorizonsX engine source](https://github.com/SaphirePay/HorizonX/tree/d901cc9e0fecb118641b9ea5b5c6136b92c7e9e6/horizonsx)

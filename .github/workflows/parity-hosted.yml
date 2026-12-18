@@ -1,15 +1,11 @@
 name: parity-hosted
-# The vanilla harnesses on Blacksmith's runners instead of the Mac mini (docs/ci-runners.md#hosted-parity): the vanilla
+# The vanilla harnesses on hosted runners instead of the Mac mini (docs/ci-runners.md#hosted-parity): the vanilla
 # data comes encrypted from the maintainers' private repository horizon-rust/vanilla-data; Horizon's code still never
 # downloads the game. Advisory for now: nothing waits for it, and its result is not the Mac's `parity / parity`. Runs
 # start from caches that only runs of main write; what is made from the data is sealed in them (see the run job).
-# A push to main runs every harness hosted runners can run, for that commit alone, at most every 3 hours (the spacing
-# job) and one run at a time (below).
 # Started by hand: gh workflow run parity-hosted.yml --ref <branch> -f harnesses="food light" (or -f base=<commit>,
 # or -f full=true).
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       harnesses:
@@ -47,7 +43,7 @@ jobs:
   # the run, never runs one.
   spacing:
     name: hosted parity spacing
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: read
@@ -136,7 +132,7 @@ jobs:
     name: hosted parity plan
     needs: spacing
     if: needs.spacing.outputs.go == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
       data: ${{ steps.access.outputs.data }}
@@ -340,7 +336,7 @@ jobs:
     name: hosted parity ${{ matrix.shard }}/${{ matrix.of }} (${{ matrix.group }})
     needs: plan
     if: needs.plan.outputs.data == 'true' && needs.plan.outputs.shards != '0'
-    runs-on: blacksmith-16vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -857,7 +853,7 @@ jobs:
     name: hosted parity (advisory)
     needs: [spacing, plan, run]
     if: always()
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       # The shards' results-<shard>.json, with their logs; a failed download is said below.

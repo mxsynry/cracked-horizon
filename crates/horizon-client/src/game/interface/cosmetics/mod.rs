@@ -342,6 +342,9 @@ struct Seat {
     /// Item files from a folder (`HORIZON_COSMETICS_LOCAL`).
     local: bool,
     local_outfit: Option<horizon_cosmetics::Worn>,
+    outfit_path: Option<std::path::PathBuf>,
+    outfit_checked: Option<Instant>,
+    outfit_changed: Option<std::time::SystemTime>,
     /// Show my cosmetics on its way to the service.
     mine: AccountSync,
     /// Show me as a Horizon player: sent at start, on each change and every hour while on.
@@ -504,7 +507,7 @@ impl Seat {
     /// mine with Show my cosmetics on, others' unless hidden.
     fn shows(&self, own: bool) -> bool {
         if own {
-            self.settings.mine
+            self.settings.mine && (!self.solo || self.settings.solo)
         } else {
             self.others() != Others::Hidden
         }
@@ -517,15 +520,16 @@ impl Seat {
             let (client, local) = Cosmetics::client();
             self.client = Some(Arc::new(client));
             self.local = local;
-            self.local_outfit = std::env::var_os(horizon_cosmetics::local::OUTFIT_ENV)
-                .map(std::path::PathBuf::from)
-                .map(|dir| horizon_cosmetics::local::outfit(&dir))
-                .filter(|items| !items.is_empty());
+            if horizon_hooks::seat() == 0 {
+                self.outfit_path = std::env::var_os(horizon_cosmetics::local::OUTFIT_ENV)
+                    .map(std::path::PathBuf::from);
+            }
             // Others' emotes come from the service only (a local folder has no one playing).
             if !local {
                 self.feed = Some(horizon_cosmetics::Feed::new(http()));
             }
         }
+        self.refresh_outfit();
         // Item files from a folder (the art, the bench): shown as to an owner, nothing asked.
         if self.local {
             self.owner.owns = true;
@@ -660,6 +664,26 @@ impl Seat {
             Kind::Mannequin if self.local => Some(u128::from(m.id)),
             Kind::Player => m.uuid,
             _ => None,
+        }
+    }
+
+    // The wardrobe replaces files atomically, changing the directory timestamp.
+    fn refresh_outfit(&mut self) {
+        let Some(path) = &self.outfit_path else {
+            return;
+        };
+        if self
+            .outfit_checked
+            .is_some_and(|last| last.elapsed().as_secs() < 2)
+        {
+            return;
+        }
+        self.outfit_checked = Some(Instant::now());
+        let modified = path.metadata().and_then(|m| m.modified()).ok();
+        if modified != self.outfit_changed {
+            self.outfit_changed = modified;
+            let items = horizon_cosmetics::local::outfit(path);
+            self.local_outfit = (!items.is_empty()).then_some(items);
         }
     }
 
@@ -966,6 +990,40 @@ mod tests {
         "texture": {"png": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAGklEQVR4nGM4scXmPyWYYdSAUQNGDRguBgAA+D23H0jXFFsAAAAASUVORK5CYII="},
         "parts": [{"name": "star", "cubes": [{"origin": [-1, -2, -1], "size": [2, 2, 2], "uv": [0, 0]}]}]}"##;
 
+    #[test]
+    fn local_outfit_tracks_equipping_and_removal_without_a_service_or_account() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("outfit");
+        let mut seat = Seat {
+            outfit_path: Some(dir.clone()),
+            solo: true,
+            ..Seat::default()
+        };
+        let own = PlayerModel::new(0, Kind::Own, None, 0, false);
+        let other = PlayerModel::new(1, Kind::Player, Some(OTHER), 0, false);
+        seat.refresh_outfit();
+        assert!(seat.worn(&own).is_none());
+
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("head.json"), CROWN).unwrap();
+        seat.outfit_checked = None;
+        seat.refresh_outfit();
+        assert_eq!(seat.worn(&own).unwrap()[0].id, "crown");
+        assert!(seat.worn(&other).is_none());
+        seat.settings.solo = false;
+        assert!(seat.worn(&own).is_none());
+        seat.solo = false;
+        assert_eq!(seat.worn(&own).unwrap()[0].id, "crown");
+        seat.settings.mine = false;
+        assert!(seat.worn(&own).is_none());
+        seat.settings.mine = true;
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        seat.outfit_checked = None;
+        seat.refresh_outfit();
+        assert!(seat.worn(&own).is_none());
+    }
+
     /// The service: every player asked about wears its items (`TAG` by default); each request is
     /// logged.
     #[derive(Clone)]
@@ -1128,7 +1186,7 @@ mod tests {
             (worn.is_some(), asked)
         };
         let (short, long) = (Duration::from_millis(300), Duration::from_secs(10));
-        // Off by default: nothing drawn, nothing asked.
+        // Explicitly hidden: nothing drawn, nothing asked.
         assert_eq!(mine(true, false, short), (false, vec![]));
         // On: asked by the signed-in account, never by the offline profile.
         let (shown, asked) = mine(true, true, long);

@@ -52,6 +52,11 @@ if [[ "$offline" == 1 ]]; then
   plutil -replace CFBundleIdentifier -string dev.horizon.offline.launcher "$app/Contents/Info.plist"
   cp "$here/../../LICENSE" "$app/Contents/Resources/"
   cp -R "$here/../../LICENSES" "$app/Contents/Resources/"
+  for part in game engines; do
+    if [[ -d "$out/$part" ]]; then
+      cp -R "$out/$part" "$app/Contents/Resources/"
+    fi
+  done
 fi
 printf 'APPL????' > "$app/Contents/PkgInfo"
 plutil -lint "$app/Contents/Info.plist"

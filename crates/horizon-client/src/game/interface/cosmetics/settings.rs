@@ -37,7 +37,7 @@ impl Default for Settings {
             mine: true,
             others: None,
             hide_fx: false,
-            solo: false,
+            solo: true,
             marks: true,
             listed: true,
         }

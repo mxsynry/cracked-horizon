@@ -153,7 +153,10 @@ impl Launcher {
     /// Reads the invitations and the access controls (needs the token and a running Tailscale).
     fn internet_load(&mut self) {
         let i = &mut self.internet;
-        let (Some(token), Some(node)) = (i.token(), i.node().cloned()) else {
+        let (Some(token), Some(node)) = (
+            i.token(),
+            i.node().filter(|node| !node.id.is_empty()).cloned(),
+        ) else {
             return;
         };
         i.loaded = Some(Instant::now());
@@ -202,7 +205,10 @@ impl Launcher {
 
     pub(super) fn invite_friend(&mut self) {
         let i = &mut self.internet;
-        let (Some(token), Some(node)) = (i.token(), i.node().cloned()) else {
+        let (Some(token), Some(node)) = (
+            i.token(),
+            i.node().filter(|node| !node.id.is_empty()).cloned(),
+        ) else {
             return;
         };
         if i.busy {
@@ -323,7 +329,7 @@ impl Launcher {
                     }));
                 panel = panel
                     .child(text(theme::UI).text_color(t.ink).child(tr(
-                        "Tailscale is installed but not running. Open it and switch it on.",
+                        "Could not confirm a Tailscale connection. Check the app and try again.",
                     )))
                     .when(!why.is_empty(), |d| d.child(line(why)))
                     .child(div().flex().gap(px(8.)).child(open).child(check));
@@ -445,8 +451,9 @@ impl Launcher {
                         .on_click(|_, _, cx| cx.open_url(tailscale::install_url())),
                     check,
                 )),
-            Some(State::Off(_)) => d
-                .child(ui::card_note(tr("Tailscale is installed but not running. Open it and switch it on.")).mt(px(4.)))
+            Some(State::Off(why)) => d
+                .child(ui::card_note(why.clone()))
+                .child(ui::card_note(tr("Could not confirm a Tailscale connection. Check the app and try again.")).mt(px(4.)))
                 .child(act(
                     button("ts-open", "Open Tailscale", Kind::Secondary, t).on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| {
@@ -560,6 +567,11 @@ impl Launcher {
         let link = |id: &'static str, label: &'static str, url: &'static str| {
             button(id, label, Kind::Ghost, &t).on_click(move |_, _, cx| cx.open_url(url))
         };
+        if self.internet.node().is_some_and(|n| n.id.is_empty()) {
+            return div().child(line(
+                tr("Address available. Check Tailscale again to enable invitations.").to_string(),
+            ));
+        }
         let token = self.internet.token();
         if token.is_none() {
             let mut d = div().flex().flex_col().gap(px(10.)).child(line(

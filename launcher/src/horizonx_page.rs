@@ -21,11 +21,11 @@ impl Launcher {
         } else if !configured.is_empty() {
             tr("Custom engine configured")
         } else if !horizonx::SUPPORTED {
-            tr("Horizon hosting · HorizonX publishes engines only for Windows and Linux x64. You can still join HorizonX servers.")
+            tr("HorizonX hosting is unavailable on this platform. You can still join servers.")
         } else if self.servers.engine_ready {
             tr("HorizonX is the default engine for local servers.")
         } else {
-            tr("Horizon hosting · install HorizonX 0.3.5 to use its engine for local servers.")
+            tr("Horizon hosting · use the full desktop package to enable HorizonX.")
         };
         let mut row = div()
             .flex()
@@ -49,7 +49,7 @@ impl Launcher {
                     cx.notify();
                 })),
             );
-        if horizonx::SUPPORTED {
+        if horizonx::COMPANION {
             if !self.servers.engine_ready && self.servers.busy.is_none() {
                 row = row.child(
                     button("engine-import", "Install engine…", Kind::Primary, &t).on_click(
@@ -111,7 +111,7 @@ impl Launcher {
     }
 
     fn companion_panel(&mut self, cx: &mut Context<Self>) -> Option<Div> {
-        if !horizonx::SUPPORTED {
+        if !horizonx::COMPANION {
             return None;
         }
         let t = self.theme;

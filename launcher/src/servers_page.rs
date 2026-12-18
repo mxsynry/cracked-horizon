@@ -18,6 +18,8 @@ mod friend_panel;
 mod glass_server_dialog;
 #[path = "glass_servers.rs"]
 mod glass_servers;
+#[path = "server_ports.rs"]
+mod server_ports;
 use glass_servers::glass_setting_row;
 #[path = "horizonx_page.rs"]
 mod horizonx_page;
@@ -151,6 +153,7 @@ pub(super) enum Event {
     },
     Applied(Result<Applied, Problem>),
     Pvp(Option<bool>),
+    Forwarded(Result<Option<horizon_launcher::port_forward::Lease>, String>),
     UpdateCheck(Result<Value, Problem>),
     Failed(String),
 }
@@ -277,6 +280,7 @@ pub(super) struct Servers {
     horizonx_note: Option<String>,
     show_friends: bool,
     show_companion: bool,
+    forwarding: server_ports::Forwarding,
     engine_ready: bool,
     pub(crate) friends: Vec<horizon_launcher::local_friends::Friend>,
     friend_error: Option<String>,
@@ -332,6 +336,7 @@ impl Servers {
             horizonx_note: None,
             show_friends: false,
             show_companion: false,
+            forwarding: Default::default(),
             engine_ready: servers::engine::available(),
             friend_error: friends.as_ref().err().cloned(),
             friends: friends.unwrap_or_default(),
@@ -746,6 +751,10 @@ impl Launcher {
                 } else {
                     self.apply_settings();
                 }
+                true
+            }
+            Event::Forwarded(result) => {
+                s.forwarding.complete(result);
                 true
             }
             Event::Pvp(on) => {
@@ -1357,7 +1366,11 @@ impl Launcher {
 
     fn save_port(&mut self) {
         match self.servers.value(Field::Port).trim().parse::<u16>() {
-            Ok(port) if port >= 1024 => self.set_setting("server.port", port.to_string()),
+            Ok(port) if port >= 1024 => {
+                self.servers.invalid = None;
+                self.servers.text(Field::Port).set(port.to_string());
+                self.set_setting("server.port", port.to_string());
+            }
             _ => {
                 self.servers.invalid = Some((
                     Field::Port,
@@ -2044,7 +2057,8 @@ impl Launcher {
                     .child(row),
             );
         }
-        tab.child(self.internet_panel(port as u16, cx))
+        tab.child(self.port_controls(port as u16, cx))
+            .child(self.internet_panel(port as u16, cx))
             .child(self.server_console(status.running(), cx))
     }
 

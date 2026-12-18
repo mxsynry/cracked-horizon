@@ -19,6 +19,7 @@ tools/mixins/*.patch text eol=lf
 mobile/*/*.patch text eol=lf whitespace=-blank-at-eol,-blank-at-eof
 # Unified diff context adds a space before the upstream Info.plist tabs.
 mobile/vanilla/ios.patch whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
+mobile/ios/mobile.patch whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
 
 # Append-only inventory/ledger tables: independent rows merge without false conflicts (CI still checks syntax and duplicates).
 tools/ci/ignored-tests/*.txt merge=union

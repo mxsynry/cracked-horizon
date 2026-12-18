@@ -1,6 +1,11 @@
 name: Horizon game build
 
 on:
+  workflow_call:
+    inputs:
+      platform:
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       platform:
@@ -13,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: offline-game-${{ github.ref }}-${{ inputs.platform }}
+  group: offline-game-${{ github.run_id }}-${{ inputs.platform }}
   cancel-in-progress: true
 
 jobs:
@@ -49,11 +54,11 @@ jobs:
           version=$(cargo metadata --locked --no-deps --format-version 1 --manifest-path launcher/Cargo.toml |
             python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "horizon-launcher"))')
           export HORIZON_VERSION="$version-offline"
-          args=(--release --locked -p horizon-official --bin horizon-official)
-          bin=target/release
+          args=(--profile fast --locked -p horizon-official --bin horizon-official)
+          bin=target/fast
           if [[ -n "$TARGET" ]]; then
             args+=(--target "$TARGET")
-            bin="target/$TARGET/release"
+            bin="target/$TARGET/fast"
           fi
           cargo build "${args[@]}"
           exe=""

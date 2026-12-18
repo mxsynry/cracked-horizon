@@ -36,8 +36,15 @@ pub const LINUX_LOGIN: &str = "sudo tailscale up --operator=$USER";
 
 /// The `tailscale` command, wherever the installer put it.
 pub fn cli() -> Option<PathBuf> {
+    candidates().into_iter().next()
+}
+
+fn candidates() -> Vec<PathBuf> {
     if let Some(p) = std::env::var_os("HORIZON_LAUNCHER_TAILSCALE") {
-        return Some(PathBuf::from(p)).filter(|p| p.is_file());
+        return vec![PathBuf::from(p)]
+            .into_iter()
+            .filter(|p| p.is_file())
+            .collect();
     }
     let mut places: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| {
@@ -63,7 +70,15 @@ pub fn cli() -> Option<PathBuf> {
         places.push("/usr/local/bin/tailscale".into());
         places.push("/run/current-system/sw/bin/tailscale".into());
     }
-    places.into_iter().find(|p| p.is_file())
+    let mut seen = std::collections::HashSet::new();
+    places
+        .into_iter()
+        .filter(|p| {
+            p.is_absolute()
+                && p.is_file()
+                && seen.insert(p.canonicalize().unwrap_or_else(|_| p.clone()))
+        })
+        .collect()
 }
 
 /// This computer on the tailnet.
@@ -118,7 +133,15 @@ pub enum State {
 
 /// Asks `tailscale status --json` (read-only).
 pub fn status() -> State {
-    status_of(cli())
+    let mut first = None;
+    for path in candidates() {
+        let state = status_of(Some(path));
+        if matches!(state, State::Running(_)) {
+            return state;
+        }
+        first.get_or_insert(state);
+    }
+    first.unwrap_or(State::Missing)
 }
 
 /// `status` with a given `tailscale` command.
@@ -132,23 +155,59 @@ pub fn status_of(cli: Option<PathBuf>) -> State {
         Ok(out) => out,
         Err(e) => return State::Off(e.to_string()),
     };
-    match serde_json::from_slice::<Value>(&out.stdout) {
-        Ok(v) if v.is_object() => parse_status(&v),
-        _ => {
-            let err = String::from_utf8_lossy(&out.stderr);
-            let line = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-            State::Off(line.trim().to_string())
+    let parsed = status_json(&out.stdout).map(|v| parse_status(&v));
+    if let Some(state) = parsed {
+        return state;
+    }
+    // Some packaged CLIs print diagnostic text in place of JSON. Only accept an
+    // actual address from a successful query, never a cached IP from a stopped node.
+    if let Ok(ip) = crate::process::command(&cli).args(["ip", "-4"]).output() {
+        if ip.status.success() {
+            if let Some(addr) = tailnet_address(&ip.stdout) {
+                return State::Running(Node {
+                    ips: vec![addr],
+                    ..Default::default()
+                });
+            }
         }
     }
+    let err = String::from_utf8_lossy(&out.stderr);
+    State::Off(
+        err.lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("No status from the Tailscale service.")
+            .to_string(),
+    )
+}
+
+fn status_json(bytes: &[u8]) -> Option<Value> {
+    let start = bytes.iter().position(|&byte| byte == b'{')?;
+    let value = serde_json::Deserializer::from_slice(&bytes[start..])
+        .into_iter::<Value>()
+        .next()?
+        .ok()?;
+    value.get("BackendState")?.as_str()?;
+    Some(value)
+}
+
+fn tailnet_address(bytes: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .filter_map(|line| line.trim().parse::<std::net::Ipv4Addr>().ok())
+        .find(|ip| u32::from(*ip) >> 22 == u32::from(std::net::Ipv4Addr::new(100, 64, 0, 0)) >> 22)
+        .map(|ip| ip.to_string())
 }
 
 pub fn parse_status(v: &Value) -> State {
     let backend = v["BackendState"].as_str().unwrap_or_default();
-    match backend {
-        "Running" => {
+    match backend.to_ascii_lowercase().as_str() {
+        "running" => {
             let me = &v["Self"];
             let ips = me["TailscaleIPs"]
                 .as_array()
+                .filter(|ips| !ips.is_empty())
+                .or_else(|| v["TailscaleIPs"].as_array())
                 .map(|a| {
                     a.iter()
                         .filter_map(|ip| ip.as_str().map(str::to_string))
@@ -169,13 +228,13 @@ pub fn parse_status(v: &Value) -> State {
                 magic_dns: tailnet["MagicDNSEnabled"].as_bool().unwrap_or(false),
             })
         }
-        "NeedsLogin" | "NeedsMachineAuth" | "NoState" => State::SignedOut {
+        "needslogin" | "needsmachineauth" | "nostate" => State::SignedOut {
             auth_url: v["AuthURL"]
                 .as_str()
                 .filter(|u| u.starts_with("https://"))
                 .map(str::to_string),
         },
-        "Stopped" => State::Off("Tailscale is switched off.".into()),
+        "stopped" => State::Off("Tailscale is switched off.".into()),
         other => State::Off(format!("Tailscale is {}.", other.to_lowercase())),
     }
 }

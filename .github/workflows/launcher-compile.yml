@@ -5,25 +5,39 @@ on:
     branches: [main, launcher, 'launcher-*']
     tags: ['launcher-v*']
     paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - 'tools/ci/rust-version'
       - 'launcher/**'
       - 'crates/**'
       - 'mobile/**'
       - 'packaging/horizonx/**'
       - 'packaging/icons/**'
+      - 'packaging/linux/**'
       - 'packaging/macos/**'
       - 'docs/launcher-release.md'
       - '.github/workflows/launcher-compile.yml'
       - '.github/workflows/mobile-build.yml'
+      - '.github/workflows/vanilla-mobile.yml'
+      - '.github/workflows/offline-game-build.yml'
   pull_request:
     paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - 'tools/ci/rust-version'
       - 'launcher/**'
       - 'crates/**'
       - 'mobile/**'
       - 'packaging/horizonx/**'
       - 'packaging/icons/**'
+      - 'packaging/linux/**'
       - 'packaging/macos/**'
       - '.github/workflows/launcher-compile.yml'
       - '.github/workflows/mobile-build.yml'
+      - '.github/workflows/vanilla-mobile.yml'
+      - '.github/workflows/offline-game-build.yml'
   workflow_dispatch:
     inputs:
       draft_release:
@@ -39,10 +53,49 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  wasm-std:
+    # One shared std member, built without credentials or shared caches. Its symbol names don't depend on the host
+    # (cargo-horizon-mod gives std crates a host-free disambiguator; wasm-std-hosts.yml checks Windows against Linux).
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+          components: rust-src
+          targets: wasm32-unknown-unknown
+      - name: Build the shared wasm standard library
+        run: |
+          mkdir -p wasm-std
+          cargo run --locked -p cargo-horizon-mod -- wasm-std wasm-std/horizon-wasm-std.wasm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-wasm-std
+          path: wasm-std/horizon-wasm-std.wasm
+          if-no-files-found: error
+          retention-days: 3
+
+  game:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux-x64, windows-x64, windows-arm64, macos-x64, macos-arm64]
+    uses: ./.github/workflows/offline-game-build.yml
+    with:
+      platform: ${{ matrix.platform }}
+
   build:
+    needs: [game, wasm-std]
+    # A failed game target should not prevent other platforms from packaging their builds.
+    if: ${{ !cancelled() && needs.wasm-std.result == 'success' }}
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -81,6 +134,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Horizon-Offline-Game-${{ matrix.name }}
+          path: launcher/game-archive
+      - name: Include the game built from this revision
+        run: |
+          set -euo pipefail
+          mkdir -p dist/game
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            tar -C dist/game -xzf game-archive/*.tar.gz
+          else
+            python3 -m zipfile -e game-archive/*.zip dist/game
+          fi
+          test "$(cat dist/game/SOURCE-COMMIT)" = "$GITHUB_SHA"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            test -s dist/game/horizon-client.exe
+          else
+            chmod 755 dist/game/horizon-client
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: desktop-wasm-std
+          path: launcher/dist/game
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
         with:
           toolchain: stable
@@ -88,6 +164,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: launcher
+          save-if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
           shared-key: launcher-compile-${{ matrix.name }}
       - name: Linux libraries
         if: runner.os == 'Linux'
@@ -100,6 +177,25 @@ jobs:
           if ! xcrun metal --version > /dev/null 2>&1; then
             echo 'LAUNCHER_FEATURES=gpui_platform/runtime_shaders' >> "$GITHUB_ENV"
           fi
+      - name: Check out the HorizonX engine sources
+        if: runner.os == 'macOS' || matrix.name == 'windows-arm64'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: SaphirePay/HorizonX
+          ref: d901cc9e0fecb118641b9ea5b5c6136b92c7e9e6
+          persist-credentials: false
+          path: engine-source
+          sparse-checkout: horizonsx
+      - name: Compile the native HorizonX engine
+        if: runner.os == 'macOS' || matrix.name == 'windows-arm64'
+        env:
+          HORIZON_CURSEFORGE_API_KEY: ''
+          RUSTUP_TOOLCHAIN: '1.99.1'
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.99.1 --profile minimal
+          cargo install --locked --git https://github.com/horizon-rust/horizon-mixins --rev 4b21053b491513f3991272cca1898e39889de06c horizon-mixins-cli
+          python3 ../packaging/horizonx/bundle.py "$PACKAGE" dist/engines/horizonsx --source ../engine-source
       - name: Test
         run: |
           set -euo pipefail
@@ -143,7 +239,9 @@ jobs:
           version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           mkdir -p dist
-          files=(LICENSE LICENSES)
+          test -s dist/engines/horizonsx/SOURCE.txt
+          test -s dist/game/horizon-wasm-std.wasm
+          files=(LICENSE LICENSES game)
           [[ ! -d dist/engines ]] || files+=(engines)
           case "$RUNNER_OS" in
             macOS)
@@ -174,6 +272,7 @@ jobs:
     uses: ./.github/workflows/mobile-build.yml
     with:
       platform: both
+      companions: true
     secrets:
       ANDROID_DEV_KEYSTORE_BASE64: ${{ github.event_name != 'pull_request' && secrets.ANDROID_DEV_KEYSTORE_BASE64 || '' }}
 
@@ -229,8 +328,14 @@ jobs:
             Horizon-Offline-windows-arm64.zip
             Horizon-Mobile-Android-arm64.apk
             Horizon-Mobile-Android-arm64-build-info.zip
+            Horizon-Starling-Android-arm64.apk
+            Horizon-Starling-Android-arm64-build-info.zip
             Horizon-Mobile-iOS-unsigned.ipa
             Horizon-Mobile-iOS-build-info.zip
+            Horizon-Vanilla-Android.apk
+            Horizon-Vanilla-Android-build-info.zip
+            Horizon-Vanilla-iOS.ipa
+            Horizon-Vanilla-iOS-build-info.zip
           )
           for asset in "${assets[@]}"; do
             if [[ ! -s "dist/$asset" ]]; then

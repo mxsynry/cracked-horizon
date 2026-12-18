@@ -1,0 +1,745 @@
+diff --git a/crates/horizon-client/src/game/interface/touch.rs b/crates/horizon-client/src/game/interface/touch.rs
+index 175fa0b..076f6f9 100644
+--- a/crates/horizon-client/src/game/interface/touch.rs
++++ b/crates/horizon-client/src/game/interface/touch.rs
+@@ -403,6 +403,18 @@ impl Game<'_> {
+     pub(super) fn touch_frame(&mut self, event_loop: &dyn EventLoopCtl) {
+         #[cfg(target_os = "ios")]
+         self.touch_cursor_flush(event_loop);
++        #[cfg(target_os = "ios")]
++        {
++            let playing = self.touch_playing() && self.touch_shown() && !self.touch_on_phone();
++            if !playing || self.hardware_hides_touch() || !touch::controls_visible() {
++                horizon_ios_launcher::touch_glass(&[], 1.0);
++            }
++            let [dx, dy] = horizon_ios_launcher::motion_aim(playing);
++            if playing && (dx != 0.0 || dy != 0.0) {
++                self.touch_grab();
++                self.mouse.add_motion(f64::from(dx), f64::from(dy));
++            }
++        }
+         if self.menu_input_blocked() {
+             self.cancel_touch_for_reload();
+             return;
+@@ -1071,7 +1083,37 @@ impl Game<'_> {
+             return;
+         }
+         let atlas = &self.gui.atlas;
+-        for (control, r) in self.visible_touch_layout(batch.width, batch.height) {
++        let layout = self.visible_touch_layout(batch.width, batch.height);
++        #[cfg(target_os = "ios")]
++        let glass = {
++            let mut records = [[0.0; 7]; 64];
++            let mut count = 0;
++            for &(control, [x, y, w, h]) in &layout {
++                if let Some(id) = glass_id(control) {
++                    if count == records.len() {
++                        count = 0;
++                        break;
++                    }
++                    let held = self.touch.fingers.held(control);
++                    records[count] = [
++                        x,
++                        y,
++                        w,
++                        h,
++                        touch::opacity(control),
++                        u8::from(held) as f32,
++                        id as f32,
++                    ];
++                    count += 1;
++                }
++            }
++            horizon_ios_launcher::touch_glass(&records[..count], batch.scale)
++        };
++        for (control, r) in layout {
++            #[cfg(target_os = "ios")]
++            if glass && glass_id(control).is_some() {
++                continue;
++            }
+             if matches!(control, Control::Hotbar(_)) {
+                 continue;
+             }
+@@ -2065,6 +2107,32 @@ impl Game<'_> {
+             .collect()
+     }
+ }
++#[cfg(target_os = "ios")]
++fn glass_id(control: Control) -> Option<u8> {
++    Some(match control {
++        Control::More => 0,
++        Control::Hide => 1,
++        Control::Runtime => 2,
++        Control::Debug => 3,
++        Control::PlayerList => 4,
++        Control::Jump => 5,
++        Control::Sneak => 6,
++        Control::Sprint => 7,
++        Control::LeftClick => 8,
++        Control::RightClick => 9,
++        Control::MiddleClick => 10,
++        Control::Perspective => 11,
++        Control::Chat => 12,
++        Control::Pause => 13,
++        Control::Inventory => 14,
++        Control::Forward => 15,
++        Control::Back => 16,
++        Control::Left => 17,
++        Control::Right => 18,
++        _ => return None,
++    })
++}
++
+ fn draw_amethyst_control(
+     batch: &mut HudBatch,
+     atlas: &horizon_client::hud::HudAtlas,
+diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
+index 58ced5b..6ad17b1 100644
+--- a/crates/horizon-client/src/net.rs
++++ b/crates/horizon-client/src/net.rs
+@@ -1139,7 +1139,9 @@ fn run(
+                 let key = RsaPublicKey::from_der(&hello.public_key)
+                     .map_err(|err| Reason::plain(format!("Protocol error: {err}")))?;
+                 let secret = generate_secret().map_err(e)?;
+-                if hello.should_authenticate {
++                // Proxies can encrypt guest sessions. Authenticate actual accounts and
++                // allow the server to decide whether a guest may complete login.
++                if hello.should_authenticate && auth.is_some() {
+                     let signed_in = auth.is_some();
+                     let authenticated = auth
+                         .ok_or_else(|| Reason::keyed("horizon.multiplayer.not_signed_in", lang))
+@@ -1555,9 +1557,7 @@ fn configure(
+                 if p.channel == "minecraft:brand"
+                     && horizon_protocol::buf::Reader::new(&p.data)
+                         .string(32767)
+-                        .ok()
+-                        .as_deref()
+-                        == Some("horizon")
++                        .is_ok_and(|name| matches!(name.as_str(), "horizon" | "horizon (Velocity)"))
+                 {
+                     if let Some(control) = negotiation.require_protocol() {
+                         reply(cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+@@ -1916,9 +1916,7 @@ pub fn ping_legacy(address: &str, timeout: Duration) -> Result<LegacyStatus, Str
+ 
+ /// `ClientHandshakePacketListenerImpl.handleHello`: a failed session join goes
+ /// on to encryption only for an entry picked from LAN discovery
+-/// (`ServerData.isLan`), and the host decides. A vanilla client always has an
+-/// account; Horizon without one never joins anything (Mojang's rules: no play
+-/// without an account that owns the game), LAN included.
++/// (`ServerData.isLan`). A guest has no account session to submit.
+ fn continues_after_failed_join(lan: bool, signed_in: bool) -> bool {
+     lan && signed_in
+ }
+diff --git a/crates/horizon-ios-launcher/src/lib.rs b/crates/horizon-ios-launcher/src/lib.rs
+index 8a5a992..771dfd9 100644
+--- a/crates/horizon-ios-launcher/src/lib.rs
++++ b/crates/horizon-ios-launcher/src/lib.rs
+@@ -402,6 +402,58 @@ pub fn present_download() -> bool {
+     false
+ }
+ 
++/// Share HUD rectangles, opacity, held state and label IDs with the optional UIKit overlay.
++/// A missing framework, older OS or accessibility fallback keeps rendering in the HUD.
++#[cfg(target_os = "ios")]
++pub fn touch_glass(buttons: &[[f32; 7]], scale: f32) -> bool {
++    type Sync = extern "C" fn(*const f32, u32, f32) -> u32;
++    static SYNC: std::sync::OnceLock<Option<Sync>> = std::sync::OnceLock::new();
++    let sync = SYNC.get_or_init(|| {
++        let path = ios::framework()?;
++        // SAFETY: the bundled export has the v1 ABI and reads the records synchronously.
++        unsafe {
++            let handle = libc::dlopen(path.as_ptr(), libc::RTLD_NOW);
++            if handle.is_null() {
++                return None;
++            }
++            let symbol = libc::dlsym(handle, c"horizon_touch_glass_v1".as_ptr());
++            if symbol.is_null() {
++                return None;
++            }
++            Some(std::mem::transmute::<*mut std::ffi::c_void, Sync>(symbol))
++        }
++    });
++    sync.is_some_and(|send| send(buttons.as_ptr().cast(), buttons.len() as u32, scale) != 0)
++}
++
++/// Relative camera motion for the current frame. The framework owns the sensor lifecycle.
++#[cfg(target_os = "ios")]
++pub fn motion_aim(playing: bool) -> [f32; 2] {
++    type Read = extern "C" fn(u32, *mut f32);
++    static READ: std::sync::OnceLock<Option<Read>> = std::sync::OnceLock::new();
++    let read = READ.get_or_init(|| {
++        let path = ios::framework()?;
++        // SAFETY: retain the framework and resolve only its optional v1 C export.
++        // It writes at most two floats and does not retain the caller's pointer.
++        unsafe {
++            let handle = libc::dlopen(path.as_ptr(), libc::RTLD_NOW);
++            if handle.is_null() {
++                return None;
++            }
++            let symbol = libc::dlsym(handle, c"horizon_motion_aim_v1".as_ptr());
++            if symbol.is_null() {
++                return None;
++            }
++            Some(std::mem::transmute::<*mut std::ffi::c_void, Read>(symbol))
++        }
++    });
++    let mut delta = [0.0; 2];
++    if let Some(read) = read {
++        read(u32::from(playing), delta.as_mut_ptr());
++    }
++    delta
++}
++
+ /// Snapshot ABI shared with TouchControls.swift: thirteen normalized button centres,
+ /// NaN for built-in placement. Flags: hide paint=1, cursor=2, joystick=4,
+ /// disable mouse gestures=8, disable hotbar gestures=16.
+@@ -944,7 +996,12 @@ mod tests {
+                 .iter()
+                 .map(|r| r.line.as_str())
+                 .collect::<Vec<_>>(),
+-            ["launcher-state", "game-files-source", "diagnostic-log-home", "download-state"]
++            [
++                "launcher-state",
++                "game-files-source",
++                "diagnostic-log-home",
++                "download-state"
++            ]
+         );
+         assert_eq!(
+             take().iter().map(|r| r.line.as_str()).collect::<Vec<_>>(),
+diff --git a/crates/horizon-protocol/src/payload_negotiation.rs b/crates/horizon-protocol/src/payload_negotiation.rs
+index 8ea7597..2ea6fdc 100644
+--- a/crates/horizon-protocol/src/payload_negotiation.rs
++++ b/crates/horizon-protocol/src/payload_negotiation.rs
+@@ -338,6 +338,8 @@ pub struct Negotiation {
+     protocol_required: bool,
+     /// Whether the peer sent any control message.
+     heard: bool,
++    /// Whether the peer actually completed `horizon:payloads` negotiation via `Control::Offer`.
++    peer_negotiated: bool,
+     frozen: Option<Vec<Entry>>,
+ }
+ impl Negotiation {
+@@ -348,6 +350,7 @@ impl Negotiation {
+             queried: false,
+             protocol_required: false,
+             heard: false,
++            peer_negotiated: false,
+             frozen: None,
+         }
+     }
+@@ -370,6 +373,11 @@ impl Negotiation {
+     pub fn accepted(&self) -> Option<&[Entry]> {
+         self.frozen.as_deref()
+     }
++    /// True only when the peer completed `horizon:payloads` negotiation with a matching `Offer`,
++    /// never when negotiation fell back via `finish_without_offer` or `finish_allowing_silent_peer`.
++    pub fn peer_negotiated(&self) -> bool {
++        self.peer_negotiated
++    }
+     pub fn receive(&mut self, control: Control) -> Result<Option<Control>, Error> {
+         self.heard = true;
+         if self.frozen.is_some() {
+@@ -383,6 +391,7 @@ impl Negotiation {
+             Control::Offer(peer) => {
+                 let accepted = intersect(&self.local, &peer)?;
+                 let reply = self.offer();
++                self.peer_negotiated = true;
+                 self.frozen = Some(accepted);
+                 Ok(reply)
+             }
+diff --git a/crates/horizon-protocol/src/payload_negotiation/tests.rs b/crates/horizon-protocol/src/payload_negotiation/tests.rs
+index 34a066d..713359a 100644
+--- a/crates/horizon-protocol/src/payload_negotiation/tests.rs
++++ b/crates/horizon-protocol/src/payload_negotiation/tests.rs
+@@ -350,3 +350,28 @@ fn another_typed_schema_is_refused_when_required_and_absent_when_optional() {
+         })
+     ));
+ }
++#[test]
++fn peer_negotiated_is_true_only_after_matching_offer() {
++    let local = manifest(true, "v", Flow::ToServer);
++
++    // Matched offer (including empty manifest offer): peer_negotiated is true.
++    let mut matched = Negotiation::new(local.clone());
++    assert!(!matched.peer_negotiated());
++    matched.receive(Control::Query).unwrap();
++    assert!(!matched.peer_negotiated());
++    matched
++        .receive(Control::Offer(Manifest::default()))
++        .unwrap();
++    assert!(matched.peer_negotiated());
++
++    // Vanilla peer finishing without offer: peer_negotiated stays false.
++    let mut vanilla = Negotiation::new(local.clone());
++    vanilla.finish_without_offer().unwrap();
++    assert!(!vanilla.peer_negotiated());
++
++    // Silent pre-negotiation server: peer_negotiated stays false.
++    let mut silent = Negotiation::new(local);
++    silent.require_protocol();
++    assert_eq!(silent.finish_allowing_silent_peer(), Ok(true));
++    assert!(!silent.peer_negotiated());
++}
+diff --git a/packaging/ios/GameInfo.plist b/packaging/ios/GameInfo.plist
+index 05f5828..51479b6 100644
+--- a/packaging/ios/GameInfo.plist
++++ b/packaging/ios/GameInfo.plist
+@@ -15,6 +15,8 @@
+ -->
+ <plist version="1.0">
+ <dict>
++	<key>NSMotionUsageDescription</key>
++	<string>When gyroscope aiming is enabled, tilt your device to move the camera during play.</string>
+ 	<key>CADisableMinimumFrameDurationOnPhone</key>
+ 	<true/>
+ 	<key>CFBundleDevelopmentRegion</key>
+diff --git a/packaging/ios/Info.plist b/packaging/ios/Info.plist
+index 1e36d24..fc68f8b 100644
+--- a/packaging/ios/Info.plist
++++ b/packaging/ios/Info.plist
+@@ -4,6 +4,8 @@
+      takes them from package.sh. -->
+ <plist version="1.0">
+ <dict>
++	<key>NSMotionUsageDescription</key>
++	<string>When gyroscope aiming is enabled, tilt your device to move the camera during play.</string>
+ 	<key>CADisableMinimumFrameDurationOnPhone</key>
+ 	<true/>
+ 	<key>CFBundleDevelopmentRegion</key>
+diff --git a/packaging/ios/Launcher/CustomTouchControls.swift b/packaging/ios/Launcher/CustomTouchControls.swift
+index d8c5229..a9ab093 100644
+--- a/packaging/ios/Launcher/CustomTouchControls.swift
++++ b/packaging/ios/Launcher/CustomTouchControls.swift
+@@ -122,6 +122,7 @@ final class CustomTouchHolds {
+     }
+ }
+ final class CustomTouchView: UIButton {
++    let usesGlass = touchGlassEnabled
+     var definition: CustomTouchButton
+     var send: (UUID,[Int],Bool,UIKeyModifierFlags)->Void
+     private let activate: (UIKeyModifierFlags) -> Void
+@@ -131,8 +132,21 @@ final class CustomTouchView: UIButton {
+     init(_ definition: CustomTouchButton, activate: @escaping (UIKeyModifierFlags) -> Void = { _ in },
+          send: @escaping (UUID,[Int],Bool,UIKeyModifierFlags)->Void) {
+         self.definition=definition; self.send=send; self.activate=activate; super.init(frame:.zero)
+-        setTitle(definition.name,for:.normal);setTitleColor(.systemYellow,for:.selected);backgroundColor=UIColor.black.withAlphaComponent(0.4)
+-        layer.borderColor=UIColor.white.withAlphaComponent(0.6).cgColor;layer.borderWidth=1;layer.cornerRadius=6
++        setTitle(definition.name, for: .normal)
++        setTitleColor(.systemYellow, for: .selected)
++        if #available(iOS 26.0, *), touchGlassEnabled {
++            var style = UIButton.Configuration.glass()
++            style.cornerStyle = .fixed
++            style.background.cornerRadius = 6
++            style.contentInsets = .zero
++            style.title = definition.name
++            configuration = style
++        } else {
++            backgroundColor = UIColor.black.withAlphaComponent(UIAccessibility.isReduceTransparencyEnabled ? 1 : 0.4)
++            layer.borderColor = UIColor.white.withAlphaComponent(0.6).cgColor
++            layer.borderWidth = 1
++            layer.cornerRadius = 6
++        }
+         titleLabel?.adjustsFontSizeToFitWidth=true;titleLabel?.minimumScaleFactor=0.4
+         accessibilityIdentifier="custom-touch-\(definition.id)"
+         addTarget(self,action:#selector(down(_:event:)),for:.touchDown)
+diff --git a/packaging/ios/Launcher/Theme.swift b/packaging/ios/Launcher/Theme.swift
+index 9ab209a..a7a6703 100644
+--- a/packaging/ios/Launcher/Theme.swift
++++ b/packaging/ios/Launcher/Theme.swift
+@@ -65,15 +65,36 @@ extension Color {
+     }
+ }
+ 
+-extension View {
+-    /// Native Liquid Glass for controls on iOS 26+, system materials on older supported releases.
+-    @ViewBuilder func launcherGlass() -> some View {
+-        if #available(iOS 26.0, *) {
+-            self.glassEffect(.regular, in: .rect(cornerRadius: 24))
++private struct LauncherSurface<S: Shape>: ViewModifier {
++    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
++    let shape: S
++    let interactive: Bool
++    let tint: Color?
++
++    @ViewBuilder func body(content: Content) -> some View {
++        if reduceTransparency {
++            content.background(tint ?? Theme.surface, in: shape)
++        } else if #available(iOS 26.0, *) {
++            if interactive {
++                content.glassEffect(.regular.tint(tint).interactive(), in: shape)
++            } else {
++                content.glassEffect(.regular.tint(tint), in: shape)
++            }
++        } else if let tint {
++            content.background(tint, in: shape)
+         } else {
+-            self.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
++            content.background(.regularMaterial, in: shape)
+         }
+     }
++}
++
++extension View {
++    func launcherSurface<S: Shape>(in shape: S, interactive: Bool = false, tint: Color? = nil) -> some View {
++        modifier(LauncherSurface(shape: shape, interactive: interactive, tint: tint))
++    }
++    func launcherGlass(cornerRadius: CGFloat = 24) -> some View {
++        launcherSurface(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
++    }
+     @ViewBuilder func launcherPrimaryButton() -> some View {
+         if #available(iOS 26.0, *) { self.buttonStyle(.glassProminent) }
+         else { self.buttonStyle(.borderedProminent) }
+@@ -85,29 +106,11 @@ extension View {
+ }
+ 
+ extension View {
+-    /// Liquid Glass at a chosen corner radius on iOS 26+, the system material before it.
+-    @ViewBuilder func launcherGlass(cornerRadius: CGFloat) -> some View {
+-        if #available(iOS 26.0, *) {
+-            self.glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+-        } else {
+-            self.background(.regularMaterial, in: RoundedRectangle(cornerRadius: cornerRadius))
+-        }
++    func launcherGlassTint(_ tint: Color) -> some View {
++        launcherSurface(in: Capsule(), interactive: true, tint: tint)
+     }
+-    /// A tinted glass capsule: the launcher's primary action, whatever the system.
+-    @ViewBuilder func launcherGlassTint(_ tint: Color) -> some View {
+-        if #available(iOS 26.0, *) {
+-            self.glassEffect(.regular.tint(tint).interactive(), in: .capsule)
+-        } else {
+-            self.background(tint, in: Capsule())
+-        }
+-    }
+-    /// A glass capsule whose background keeps taps: rows and buttons that are a whole surface.
+-    @ViewBuilder func launcherGlassInteractive() -> some View {
+-        if #available(iOS 26.0, *) {
+-            self.glassEffect(.regular.interactive(), in: .capsule)
+-        } else {
+-            self.background(.regularMaterial, in: Capsule())
+-        }
++    func launcherGlassInteractive() -> some View {
++        launcherSurface(in: Capsule(), interactive: true)
+     }
+ }
+ 
+diff --git a/packaging/ios/Launcher/TouchControls.swift b/packaging/ios/Launcher/TouchControls.swift
+index 528487d..6a34386 100644
+--- a/packaging/ios/Launcher/TouchControls.swift
++++ b/packaging/ios/Launcher/TouchControls.swift
+@@ -1,6 +1,101 @@
+ import SwiftUI
++import CoreMotion
+ import UIKit
+ 
++/// Motion samples go through the same relative-look path as a touch drag.
++@MainActor private final class MotionAim: NSObject {
++    static let shared = MotionAim()
++    private let motion = CMMotionManager()
++    private var last: TimeInterval?
++    private var orientation: UIInterfaceOrientation = .unknown
++    private var active = false
++    private var raw = false
++    private var lastUpdate: TimeInterval = 0
++    var available: Bool { motion.isDeviceMotionAvailable || motion.isGyroAvailable }
++
++    override init() {
++        super.init()
++        NotificationCenter.default.addObserver(self, selector: #selector(stop),
++            name: UIApplication.willResignActiveNotification, object: nil)
++        NotificationCenter.default.addObserver(self, selector: #selector(turned),
++            name: UIDevice.orientationDidChangeNotification, object: nil)
++    }
++
++    @objc private func turned() {
++        orientation = .unknown
++        last = nil
++    }
++
++    @objc func stop() {
++        guard active else { return }
++        motion.stopDeviceMotionUpdates()
++        motion.stopGyroUpdates()
++        active = false
++        turned()
++    }
++
++    func sample(_ playing: Bool, _ output: UnsafeMutablePointer<Float>) {
++        let defaults = UserDefaults.standard
++        guard playing, defaults.bool(forKey: "horizon.motionAim"),
++              UIApplication.shared.applicationState == .active, available else {
++            stop()
++            return
++        }
++        let now = ProcessInfo.processInfo.systemUptime
++        if !active || now - lastUpdate > 1.0 {
++            // Some phones advertise device motion but stop delivering fused samples.
++            let retryRaw = active && !raw
++            stop()
++            raw = motion.isGyroAvailable && (retryRaw || !motion.isDeviceMotionAvailable)
++            if raw {
++                motion.gyroUpdateInterval = 0.01
++                motion.startGyroUpdates()
++            } else {
++                motion.deviceMotionUpdateInterval = 0.01
++                motion.startDeviceMotionUpdates()
++            }
++            active = true
++            lastUpdate = now
++        }
++        let rate: CMRotationRate
++        let time: TimeInterval
++        if raw, let value = motion.gyroData {
++            rate = value.rotationRate
++            time = value.timestamp
++        } else if !raw, let value = motion.deviceMotion {
++            rate = value.rotationRate
++            time = value.timestamp
++        } else { return }
++        guard time.isFinite, time != last else { return }
++        lastUpdate = now
++        if orientation == .unknown {
++            orientation = UIApplication.shared.connectedScenes
++                .compactMap { $0 as? UIWindowScene }
++                .first { $0.activationState == .foregroundActive }?.interfaceOrientation ?? .unknown
++        }
++        defer { last = time }
++        guard let last, time > last, time - last < 0.1,
++              rate.x.isFinite, rate.y.isFinite else { return }
++        let x: Double, y: Double
++        switch orientation {
++        case .landscapeRight: (x, y) = (-rate.y, rate.x)
++        case .landscapeLeft: (x, y) = (rate.y, -rate.x)
++        case .portraitUpsideDown: (x, y) = (-rate.x, -rate.y)
++        default: (x, y) = (rate.x, rate.y)
++        }
++        let sensitivity = defaults.object(forKey: "horizon.motionGain") as? Double ?? 1
++        let gain = min(3, max(0.1, sensitivity)) * (time - last) * 180 / Double.pi / 0.15
++        output[0] = Float(min(120, max(-120, -y * gain)))
++        output[1] = Float(min(120, max(-120, -x * gain)))
++    }
++}
++
++@_cdecl("horizon_motion_aim_v1")
++public func horizonMotionAim(_ playing: UInt32, _ output: UnsafeMutablePointer<Float>?) {
++    guard let output, Thread.isMainThread else { return }
++    MainActor.assumeIsolated { MotionAim.shared.sample(playing != 0, output) }
++}
++
+ /// Native control preferences and full-screen layout editor.
+ /// Input comparison and reference pins: docs/ios/pojav-input-parity.md.
+ /// IDs/order are the version-one ABI in touch.rs and horizon-ios-launcher.
+@@ -311,10 +406,31 @@ public func horizonTouchSnapshotV2(_ buffer: UnsafeMutablePointer<Float>?, _ cap
+ }
+ 
+ struct TouchControlsSettings: View {
++    @AppStorage("horizon.touchGlass") private var touchGlass = true
++    @AppStorage("horizon.motionAim") private var motionAim = false
++    @AppStorage("horizon.motionGain") private var motionGain = 1.0
+     @ObservedObject private var preferences = TouchPreferences.shared
+     var body: some View {
+         VStack(alignment: .leading, spacing: 14) {
+             SectionHeader(title: "Touch controls")
++            VStack(alignment: .leading, spacing: 8) {
++                if #available(iOS 26.0, *) {
++                    Toggle("Liquid Glass buttons", isOn: $touchGlass)
++                        .accessibilityIdentifier("touch-liquid-glass")
++                }
++                Toggle("Gyroscope aiming", isOn: $motionAim)
++                    .disabled(!MotionAim.shared.available)
++                    .accessibilityIdentifier("touch-gyro")
++                if !MotionAim.shared.available {
++                    Text("Motion sensors unavailable on this device.").font(.footnote)
++                } else if motionAim {
++                    Text("Sensitivity \(Int((motionGain * 100).rounded()))%")
++                        .font(.subheadline).monospacedDigit()
++                    Slider(value: $motionGain, in: 0.1...3.0, step: 0.05)
++                        .accessibilityLabel("Gyroscope sensitivity")
++                }
++            }
++            .padding(14).launcherGlass(cornerRadius: 20)
+             SecondaryButton(title: "Edit button layout", icon: "hand.draw") { presentTouchEditor() }
+                 .accessibilityIdentifier("touch-edit-layout")
+             Toggle("Show touch controls", isOn: Binding(get: { preferences.configuration.showControls }, set: { value in
+@@ -425,8 +541,16 @@ private struct TouchLayoutEditor: View {
+                             .opacity(button == .joystick ? 0 : 1)
+                             .frame(width: r.width * scale, height: r.height * scale)
+                             .background {
+-                                if button == .joystick { Circle().fill(selected == button ? Color.accentColor.opacity(0.3) : Color.white.opacity(0.18)).frame(width:r.width * scale * 0.75,height:r.height * scale * 0.75) }
+-                                else { RoundedRectangle(cornerRadius: r.height * scale * 0.2).fill(selected == button ? Color.accentColor.opacity(0.45) : Color.white.opacity(0.18)) }
++                                if button == .joystick {
++                                    Color.clear
++                                        .launcherSurface(in: Circle(), interactive: true,
++                                                         tint: selected == button ? .accentColor : nil)
++                                        .frame(width: r.width * scale * 0.75, height: r.height * scale * 0.75)
++                                } else {
++                                    Color.clear
++                                        .launcherSurface(in: RoundedRectangle(cornerRadius: r.height * scale * 0.2),
++                                                         interactive: true, tint: selected == button ? .accentColor : nil)
++                                }
+                             }
+                             .overlay {
+                                 if button == .joystick {
+@@ -539,7 +663,7 @@ private struct TouchLayoutEditor: View {
+ 
+                 }
+                 .frame(width: toolbar.width)
+-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
++                .launcherGlass(cornerRadius: 18)
+                 .position(toolbarCentre ?? CGPoint(x: width / 2, y: height / 2))
+                 .zIndex(2)
+             }
+@@ -632,7 +756,7 @@ private struct TouchLayoutCustomControl: View {
+             .lineLimit(1)
+             .minimumScaleFactor(0.4)
+             .frame(width: rect.width * scale, height: rect.height * scale)
+-            .background(.black.opacity(0.4), in: shape)
++            .launcherSurface(in: shape, interactive: true)
+             .overlay { shape.strokeBorder(.white.opacity(0.6)) }
+             .opacity(button.effectiveOpacity)
+             .contentShape(Rectangle())
+@@ -674,6 +798,68 @@ struct TouchEditorGeometry {
+     }
+ }
+ 
++var touchGlassEnabled: Bool {
++    if #available(iOS 26.0, *) {
++        return !UIAccessibility.isReduceTransparencyEnabled &&
++            (UserDefaults.standard.object(forKey: "horizon.touchGlass") as? Bool ?? true)
++    }
++    return false
++}
++
++// A passthrough material under the user-defined buttons. Hit testing, gestures,
++// joystick and hotbar remain in the game and use these same HUD rectangles.
++private final class GameGlassButton: UIView {
++    static let titles = [
++        "More", "Hide\nGUI", "Runtime\nMenu", "Debug\nMenu", "Player\nList",
++        "Jump", "Shift", "Sprint", "Left\nClick", "Right\nClick",
++        "Middle\nClick", "Third\nperson", "Chat", "Pause", "Inventory",
++        "W", "S", "A", "D"
++    ]
++    private let label = UILabel()
++    private var last: [Float] = []
++
++    @available(iOS 26.0, *)
++    init() {
++        super.init(frame: .zero)
++        isUserInteractionEnabled = false
++        accessibilityElementsHidden = true
++        let effect = UIGlassEffect(style: .regular)
++        let glass = UIVisualEffectView(effect: effect)
++        glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++        glass.clipsToBounds = true
++        glass.layer.cornerCurve = .continuous
++        addSubview(glass)
++        label.textAlignment = .center
++        label.numberOfLines = 2
++        label.adjustsFontSizeToFitWidth = true
++        label.minimumScaleFactor = 0.5
++        addSubview(label)
++    }
++    required init?(coder: NSCoder) { fatalError("Use init()") }
++
++    func place(_ record: UnsafeBufferPointer<Float>, unit: CGFloat) {
++        let r = CGRect(x: CGFloat(record[0]) * unit, y: CGFloat(record[1]) * unit,
++                       width: CGFloat(record[2]) * unit, height: CGFloat(record[3]) * unit)
++        guard r != frame || !last.elementsEqual(record) else { return }
++        last = Array(record)
++        frame = r
++        subviews.first?.layer.cornerRadius = min(18, min(r.width, r.height) * 0.28)
++        label.frame = bounds.insetBy(dx: 2, dy: 1)
++        label.font = .systemFont(ofSize: min(16, max(9, r.height * 0.32)), weight: .semibold)
++        label.textColor = record[5] == 0 ? .label : .systemYellow
++        label.text = Self.titles[Int(record[6])]
++        alpha = CGFloat(min(1, max(0, record[4])))
++    }
++}
++
++@_cdecl("horizon_touch_glass_v1")
++public func horizonTouchGlass(_ records: UnsafePointer<Float>?, _ count: UInt32, _ scale: Float) -> UInt32 {
++    guard Thread.isMainThread else { return 0 }
++    return MainActor.assumeIsolated {
++        TouchGestureBridge.shared.glass(records, count: Int(count), scale: scale) ? 1 : 0
++    }
++}
++
+ /// UIKit recognizes the same tap/long-press/two-finger gestures used by the
+ /// reference launcher. The Rust frontend consumes their results on its frame
+ /// thread; the callbacks never access game state or player files.
+@@ -681,6 +867,37 @@ final class TouchGestureBridge: NSObject, UIGestureRecognizerDelegate {
+     static let shared = TouchGestureBridge()
+     private weak var surface: UIView?
+     private var recognizers: [UIGestureRecognizer] = []
++    private var glassButtons: [GameGlassButton] = []
++    private func removeGlass() {
++        for button in glassButtons { button.removeFromSuperview() }
++        glassButtons.removeAll()
++    }
++
++    fileprivate func glass(_ records: UnsafePointer<Float>?, count: Int, scale: Float) -> Bool {
++        guard #available(iOS 26.0, *), let surface, surface.window != nil, let records,
++              active, playing, !hideCustomPaint, touchGlassEnabled, count > 0, count <= 64,
++              scale.isFinite, scale > 0, surface.contentScaleFactor > 0 else {
++            removeGlass()
++            return false
++        }
++        let unit = CGFloat(scale) / surface.contentScaleFactor
++        while glassButtons.count > count { glassButtons.removeLast().removeFromSuperview() }
++        for index in 0..<count {
++            let record = UnsafeBufferPointer(start: records.advanced(by: 7 * index), count: 7)
++            guard record.allSatisfy({ $0.isFinite }), record[6] >= 0,
++                  record[6] < Float(GameGlassButton.titles.count) else {
++                removeGlass()
++                return false
++            }
++            if index == glassButtons.count {
++                let button = GameGlassButton()
++                surface.insertSubview(button, at: 0)
++                glassButtons.append(button)
++            }
++            glassButtons[index].place(record, unit: unit)
++        }
++        return true
++    }
+     private var customViews: [UUID:CustomTouchView] = [:]
+     private let customHolds=CustomTouchHolds()
+     private var customPressed = Set<Int>()
+@@ -725,6 +942,7 @@ final class TouchGestureBridge: NSObject, UIGestureRecognizerDelegate {
+ 
+     func attach(to view: UIView) {
+         guard surface !== view else { return }
++        removeGlass()
+         if !recognizers.isEmpty { suspend() }
+         for button in customViews.values {
+             button.isEnabled = false
+@@ -760,6 +978,8 @@ final class TouchGestureBridge: NSObject, UIGestureRecognizerDelegate {
+     /// ledger ahead of the first new gesture when frames resume.
+     func suspend() {
+         active = false
++        removeGlass()
++        MainActor.assumeIsolated { MotionAim.shared.stop() }
+         for button in customViews.values { button.isHidden = true }
+         discardInput()
+         needsEngineReset = true
+@@ -808,6 +1028,7 @@ final class TouchGestureBridge: NSObject, UIGestureRecognizerDelegate {
+         controlsHidden = flags & 16 != 0; moreOpen = flags & 32 != 0
+         closeShown = flags & 64 != 0; keyboardShown = flags & 128 != 0; hideCustomPaint = flags & 256 != 0
+         gui = CGSize(width: width, height: height); guiScale = max(1, scale)
++        if !enabled || !playing || hideCustomPaint { removeGlass() }
+         updateCustomControls()
+         guard enabled else { return [] }
+         let now = ProcessInfo.processInfo.systemUptime
+@@ -840,9 +1061,10 @@ final class TouchGestureBridge: NSObject, UIGestureRecognizerDelegate {
+         // Winit uses the render view's scale for its physical pixels. It can
+         // differ from the display scale, including after a display change.
+         let unit = guiScale / Double(surface.contentScaleFactor)
++        let useGlass = touchGlassEnabled
+         var previousButton: CustomTouchView?
+         for definition in config.customButtons {
+-            if let old = customViews[definition.id], old.definition != definition {
++            if let old = customViews[definition.id], old.definition != definition || old.usesGlass != useGlass {
+                 old.isEnabled = false
+                 old.release()
+                 old.removeFromSuperview()

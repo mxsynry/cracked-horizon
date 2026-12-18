@@ -46,16 +46,19 @@ fn files<'a>(package: &'a Package<'static>) -> Option<&'a [File<'static>]> {
     if !crate::horizonx::SUPPORTED || package.minecraft != GAME_VERSION {
         return None;
     }
-    let platform = if cfg!(windows) {
-        "windows-x64"
-    } else {
-        "linux-x64"
+    let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "macos-arm64",
+        ("macos", "x86_64") => "macos-x64",
+        ("windows", "aarch64") => "windows-arm64",
+        ("windows", "x86_64") => "windows-x64",
+        ("linux", "x86_64") => "linux-x64",
+        _ => return None,
     };
     package.platforms.get(platform).map(Vec::as_slice)
 }
 
 fn bundled() -> Option<PathBuf> {
-    let path = std::env::current_exe().ok()?.parent()?.join(BUNDLE);
+    let path = crate::backend::packaged_files()?.join(BUNDLE);
     path.join(ENGINE).is_file().then_some(path)
 }
 

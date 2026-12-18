@@ -16,9 +16,20 @@
         "from": [
           "Horizon Offline mobile profile and Java release picker"
         ]
+      },
+      {
+        "file": "android/mobile.patch",
+        "from": [
+          "https://github.com/horizon-rust/horizon/tree/ef86f5aa4e2732878c5a00dfc35b4fd3f4e966dc/crates/horizon-protocol",
+          "Horizon Offline motion controls and guest sessions"
+        ]
       }
     ],
-    "catalog": "crates/horizon-client/src/android/vanilla-releases.txt"
+    "catalog": "crates/horizon-client/src/android/vanilla-releases.txt",
+    "licenses": [
+      "licenses/LGPL-3.0.txt",
+      "licenses/GPL-3.0.txt"
+    ]
   },
   "ios": {
     "repository": "Kelly-Inc/horizon-ios",
@@ -36,6 +47,13 @@
         "file": "ios/vanilla.patch",
         "from": [
           "Horizon Offline mobile profile and Java release picker"
+        ]
+      },
+      {
+        "file": "ios/mobile.patch",
+        "from": [
+          "https://github.com/horizon-rust/horizon/tree/ef86f5aa4e2732878c5a00dfc35b4fd3f4e966dc/crates/horizon-protocol",
+          "Horizon Offline motion controls, iOS Liquid Glass, and guest sessions"
         ]
       }
     ],
@@ -70,5 +88,30 @@
       }
     ],
     "catalog": "Natives/resources/vanilla-releases.txt"
+  },
+  "starling": {
+    "repository": "horizon-rust/horizon",
+    "revision": "0dcc114b8d4c29d5f7a3ce398f6ee67eabe93674",
+    "artifact": "Horizon-Starling-Android-arm64",
+    "overlay": {
+      "repository": "starling-client/starling",
+      "revision": "97dd36553a67cbd7af3038603464f7725b9efaa0",
+      "files": "starling/files.json",
+      "relocations": {
+        "launcher/src/": "crates/starling-catalog/launcher/src/"
+      }
+    },
+    "patches": [
+      {
+        "file": "starling/engine.patch",
+        "from": [
+          "Starling Android integration for Horizon Offline"
+        ]
+      }
+    ],
+    "licenses": [
+      "licenses/Starling-MIT.txt",
+      "licenses/Starling-NOTICES.md"
+    ]
   }
 }

@@ -229,11 +229,14 @@ class ReleaseTrainTests(unittest.TestCase):
                              {"app", "crates/middle", "crates/inherited", "crates/test-only"})
 
     def test_the_launcher_workflow_runs_for_every_launcher_path(self):
-        workflow = yaml.safe_load((train.ROOT / ".github/workflows/launcher.yml").read_text(encoding="utf-8"))
+        workflow = yaml.safe_load((train.ROOT / ".github/workflows/launcher-compile.yml").read_text(encoding="utf-8"))
         triggers = workflow.get("on", workflow.get(True))
-        self.assertEqual(set(triggers["push"]["paths"]),
-                         {path + "**" for path in train.LAUNCHER_PATHS} | {".github/workflows/launcher.yml"},
-                         "launcher.yml's push paths must be tools/release_train.py's LAUNCHER_PATHS")
+        for event in ("push", "pull_request"):
+            paths = set(triggers[event]["paths"])
+            for path in train.LAUNCHER_PATHS:
+                self.assertTrue(any(glob.endswith("/**") and path.startswith(glob[:-2]) for glob in paths),
+                                f"{event} misses {path}")
+            self.assertIn(".github/workflows/launcher-compile.yml", paths)
 
     def test_launcher_decision_shell_fails_closed_and_succeeds_normally(self):
         workflow = (train.ROOT / ".github/workflows/launcher.yml").read_text()
