@@ -1,0 +1,207 @@
+diff --git a/app_pojavlauncher/src/main/AndroidManifest.xml b/app_pojavlauncher/src/main/AndroidManifest.xml
+index 5ceb27b66bc5cd44d82236521e49fa00bd751276..43f41ae03089e84b569b7b4b4de16cddc439cde8 100644
+--- a/app_pojavlauncher/src/main/AndroidManifest.xml
++++ b/app_pojavlauncher/src/main/AndroidManifest.xml
+@@ -142,6 +142,7 @@
+         </service>
+     </application>
+     <queries>
++        <package android:name="dev.horizon.android.dev" />
+         <package android:name="net.kdt.pojavlaunch.ffmpeg"/>
+     </queries>
+ </manifest>
+\ No newline at end of file
+diff --git a/app_pojavlauncher/src/main/java/com/kdt/mcgui/mcAccountSpinner.java b/app_pojavlauncher/src/main/java/com/kdt/mcgui/mcAccountSpinner.java
+index 479390e64d15ea3dcb9a66018937815077d56299..60d087e923bdfbd425a5e4333207dc0b74bbd85b 100644
+--- a/app_pojavlauncher/src/main/java/com/kdt/mcgui/mcAccountSpinner.java
++++ b/app_pojavlauncher/src/main/java/com/kdt/mcgui/mcAccountSpinner.java
+@@ -136,10 +136,13 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
+         if(value[1].isEmpty()){ // Test mode
+             MinecraftAccount account = new MinecraftAccount();
+             account.username = value[0];
++            account.profileId = java.util.UUID.nameUUIDFromBytes(("OfflinePlayer:" + account.username)
++                    .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+             try {
+                 account.save();
+             }catch (IOException e){
+-                Log.e("McAccountSpinner", "Failed to save the account : " + e);
++                Tools.showError(getContext(), e);
++                return;
+             }
+ 
+             mDoneListener.onLoginDone(account);
+diff --git a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/LocalLoginFragment.java b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/LocalLoginFragment.java
+index e4e2e5d4f4da77848f5cd8949c9cdc1375a13983..019354d305559e9e2ea287efa44197faf04dfa2e 100644
+--- a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/LocalLoginFragment.java
++++ b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/LocalLoginFragment.java
+@@ -1,7 +1,5 @@
+ package net.kdt.pojavlaunch.fragments;
+ 
+-import static net.kdt.pojavlaunch.Tools.hasOnlineProfile;
+-
+ import android.content.Context;
+ import android.os.Bundle;
+ import android.view.View;
+@@ -33,11 +31,9 @@ public class LocalLoginFragment extends Fragment {
+ 
+     @Override
+     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
+-        // This is overkill but meh
+-        if (!hasOnlineProfile()){
+-            Tools.swapFragment(requireActivity(), MainMenuFragment.class, MainMenuFragment.TAG, null);
+-        }
+         mUsernameEditText = view.findViewById(R.id.login_edit_email);
++        mUsernameEditText.setHint("Offline name (3–16 characters)");
++        ((android.widget.Button) view.findViewById(R.id.login_button)).setText("Use offline");
+         view.findViewById(R.id.login_button).setOnClickListener(v -> {
+             if(!checkEditText()) {
+                 Context context = v.getContext();
+diff --git a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/MainMenuFragment.java b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/MainMenuFragment.java
+index 19bb36b23c5dc9a0977a1f5eb3dabce1fb8cd653..533a10727c7277d7ccdea31e26f5cf64b2554f65 100644
+--- a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/MainMenuFragment.java
++++ b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/MainMenuFragment.java
+@@ -3,7 +3,6 @@ package net.kdt.pojavlaunch.fragments;
+ import static net.kdt.pojavlaunch.Tools.dialogOnUiThread;
+ import static net.kdt.pojavlaunch.Tools.hasMods;
+ import static net.kdt.pojavlaunch.Tools.hasNoOnlineProfileDialog;
+-import static net.kdt.pojavlaunch.Tools.hasOnlineProfile;
+ import static net.kdt.pojavlaunch.Tools.openPath;
+ import static net.kdt.pojavlaunch.Tools.runOnUiThread;
+ import static net.kdt.pojavlaunch.Tools.shareLog;
+@@ -59,16 +58,24 @@ public class MainMenuFragment extends Fragment {
+         Button mPlayButton = view.findViewById(R.id.play_button);
+         mVersionSpinner = view.findViewById(R.id.mc_version_spinner);
+ 
+-        mNewsButton.setOnClickListener(v -> Tools.openURL(requireActivity(), Tools.URL_HOME));
++        mNewsButton.setText("Open Horizon");
++        mNewsButton.setOnClickListener(v -> {
++            Intent horizon = requireContext().getPackageManager()
++                    .getLaunchIntentForPackage("dev.horizon.android.dev");
++            if (horizon == null) {
++                Tools.dialog(requireContext(), "Horizon Mobile",
++                        "Install Horizon-Mobile-Android-arm64.apk from Install-Horizon-Android.zip. This app runs Vanilla Java.");
++                return;
++            }
++            startActivity(horizon);
++        });
+         mDiscordButton.setOnClickListener(v -> Tools.openURL(requireActivity(), getString(R.string.discord_invite)));
+         mCustomControlButton.setOnClickListener(v -> startActivity(new Intent(requireContext(), CustomControlsActivity.class)));
+-        if (hasOnlineProfile()) {
+-            mInstallJarButton.setOnClickListener(v -> runInstallerWithConfirmation(false));
+-            mInstallJarButton.setOnLongClickListener(v -> {
+-                runInstallerWithConfirmation(true);
+-                return true;
+-            });
+-        } else mInstallJarButton.setOnClickListener(v -> hasNoOnlineProfileDialog(requireActivity()));
++        mInstallJarButton.setOnClickListener(v -> runInstallerWithConfirmation(false));
++        mInstallJarButton.setOnLongClickListener(v -> {
++            runInstallerWithConfirmation(true);
++            return true;
++        });
+         mEditProfileButton.setOnClickListener(v -> mVersionSpinner.openProfileEditor(requireActivity()));
+ 
+         mPlayButton.setOnClickListener(v -> {
+@@ -90,8 +97,6 @@ public class MainMenuFragment extends Fragment {
+         mOpenDirectoryButton.setOnClickListener((v)-> {
+             if (Tools.isDemoProfile(v.getContext())){ // Say a different message when on demo profile since they might see the hidden demo folder
+                 hasNoOnlineProfileDialog(getActivity(), getString(R.string.demo_unsupported), getString(R.string.change_account));
+-            } else if (!hasOnlineProfile()) { // Otherwise display the generic pop-up to log in
+-                hasNoOnlineProfileDialog(requireActivity());
+             } else openPath(v.getContext(), getCurrentProfileDirectory(), false);
+ 
+         });
+@@ -119,6 +124,10 @@ public class MainMenuFragment extends Fragment {
+     }
+ 
+     private void runInstallerWithConfirmation(boolean isCustomArgs) {
++        if (Tools.isDemoProfile(requireContext())) {
++            hasNoOnlineProfileDialog(requireActivity(), getString(R.string.demo_unsupported), getString(R.string.change_account));
++            return;
++        }
+         if (ProgressKeeper.getTaskCount() == 0)
+             Tools.installMod(requireActivity(), isCustomArgs);
+         else
+diff --git a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/ModpackCreateFragment.java b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/ModpackCreateFragment.java
+index f83b33b3b74e61ca5b0eb9cca9eeba5dc944708c..64e7c4f97f70c04e7b56dea9baedfa1a94e32ff6 100644
+--- a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/ModpackCreateFragment.java
++++ b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/ModpackCreateFragment.java
+@@ -1,7 +1,6 @@
+ package net.kdt.pojavlaunch.fragments;
+ 
+ import static net.kdt.pojavlaunch.Tools.hasNoOnlineProfileDialog;
+-import static net.kdt.pojavlaunch.Tools.hasOnlineProfile;
+ 
+ import android.app.Activity;
+ import android.os.Bundle;
+@@ -47,8 +46,8 @@ public class ModpackCreateFragment extends Fragment {
+     }
+ 
+     private void tryInstall(Class<? extends Fragment> fragmentClass, String tag){
+-        if(!hasOnlineProfile()){
+-            hasNoOnlineProfileDialog(requireActivity());
++        if (Tools.isDemoProfile(requireContext())) {
++            hasNoOnlineProfileDialog(requireActivity(), getString(R.string.demo_unsupported), getString(R.string.change_account));
+         } else {
+             Tools.swapFragment(requireActivity(), fragmentClass, tag, null);
+         }
+diff --git a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/ProfileTypeSelectFragment.java b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/ProfileTypeSelectFragment.java
+index 9f923e2e8751225b29b458a325ae7f7cd9bb5ed5..604bfc4f409c744b5320901c34f347ad4f83feb6 100644
+--- a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/ProfileTypeSelectFragment.java
++++ b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/ProfileTypeSelectFragment.java
+@@ -1,7 +1,6 @@
+ package net.kdt.pojavlaunch.fragments;
+ 
+ import static net.kdt.pojavlaunch.Tools.hasNoOnlineProfileDialog;
+-import static net.kdt.pojavlaunch.Tools.hasOnlineProfile;
+ 
+ import android.os.Bundle;
+ import android.view.View;
+@@ -52,8 +51,8 @@ public class ProfileTypeSelectFragment extends Fragment {
+     }
+ 
+     private void tryInstall(Class<? extends Fragment> fragmentClass, String tag){
+-        if(!hasOnlineProfile()){
+-            hasNoOnlineProfileDialog(requireActivity());
++        if (Tools.isDemoProfile(requireContext())) {
++            hasNoOnlineProfileDialog(requireActivity(), getString(R.string.demo_unsupported), getString(R.string.change_account));
+         } else {
+             Tools.swapFragment(requireActivity(), fragmentClass, tag, null);
+         }
+diff --git a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/SelectAuthFragment.java b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/SelectAuthFragment.java
+index 5166206985342f3665a0f727eddc8869c607aeea..03a1599ebed512602622a78a38c3084cefd51219 100644
+--- a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/SelectAuthFragment.java
++++ b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/SelectAuthFragment.java
+@@ -1,7 +1,5 @@
+ package net.kdt.pojavlaunch.fragments;
+ 
+-import static net.kdt.pojavlaunch.Tools.hasNoOnlineProfileDialog;
+-
+ import android.os.Bundle;
+ import android.view.View;
+ import android.widget.Button;
+@@ -26,6 +24,8 @@ public class SelectAuthFragment extends Fragment {
+         Button mLocalButton = view.findViewById(R.id.button_local_authentication);
+ 
+         mMicrosoftButton.setOnClickListener(v -> Tools.swapFragment(requireActivity(), MicrosoftLoginFragment.class, MicrosoftLoginFragment.TAG, null));
+-        mLocalButton.setOnClickListener(v -> hasNoOnlineProfileDialog(requireActivity(), () -> Tools.swapFragment(requireActivity(), LocalLoginFragment.class, LocalLoginFragment.TAG, null)));
++        mLocalButton.setText("Offline player");
++        mLocalButton.setOnClickListener(v -> Tools.swapFragment(requireActivity(),
++                LocalLoginFragment.class, LocalLoginFragment.TAG, null));
+     }
+ }
+diff --git a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/tasks/MinecraftDownloader.java b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/tasks/MinecraftDownloader.java
+index 83471c833e25e5389bd1165dca48544ca8fa6ea1..097c0bd84719b4d8c8b0e43bedf7607faaa5743c 100644
+--- a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/tasks/MinecraftDownloader.java
++++ b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/tasks/MinecraftDownloader.java
+@@ -105,8 +105,9 @@ public class MinecraftDownloader {
+ 
+                         listener.onDownloadDone();
+                     } catch (Exception e) {
+-                        String tryagain = !isOnline ? "Please ensure you have an internet connection" : "Please try again on your Microsoft Account";
+-                        Tools.showErrorRemote(versionMessage + " is not currently installed. "+ tryagain, e);
++                        listener.onDownloadFailed(new IOException("Java " + versionMessage
++                                + " is missing. Restore your installed files or sign in to download them. "
++                                + "For Horizon or Clean Horizon, open Horizon Mobile.", e));
+                     }
+                 }else {
+                 downloadGame(activity, version, realVersion);

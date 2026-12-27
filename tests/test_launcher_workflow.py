@@ -162,6 +162,8 @@ class Expressions:
         return self.lookup(token)
 
     def call(self, name, args):
+        if name == "cancelled":
+            return self.contexts.get("cancelled", False)
         if name in ("always", "success"):
             return True
         if name == "startsWith":
@@ -298,6 +300,8 @@ class LauncherCompile(unittest.TestCase):
         self.assertTrue(mobile_inputs.condition(called["jobs"]["java"]["if"]))
         self.assertTrue(called[True]["workflow_call"]["inputs"]["companions"]["default"])
         assets = release["steps"][-1]["run"].split("assets=(", 1)[1].split(")", 1)[0].split()
+        for device in ("iOS", "Android"):
+            self.assertIn(f"Install-Horizon-{device}.zip", assets)
         for basename, package in (("Mobile-Android-arm64", ".apk"), ("Mobile-iOS", "-unsigned.ipa"),
                                   ("Starling-Android-arm64", ".apk"), ("Vanilla-Android", ".apk"),
                                   ("Vanilla-iOS", ".ipa")):
@@ -349,13 +353,32 @@ class LauncherCompile(unittest.TestCase):
                 for java in (True, False):
                     with self.subTest(event=event, platform=platform, java=java):
                         evaluate = Expressions({"github": {"event_name": event},
-                                                "inputs": {"platform": platform, "companions": java}})
+                                                "inputs": {"platform": platform, "companions": java},
+                                                "needs": {os: {"result": "success"} for os in ("ios", "android")}})
                         enabled = {name for name, job in mobile["jobs"].items() if evaluate.condition(job["if"])}
-                        self.assertEqual(enabled - {"java"}, apps)
+                        packages = {"package-" + os for os in apps - {"starling"}} if java else set()
+                        self.assertEqual(enabled - {"java"}, apps | packages)
                         self.assertEqual("java" in enabled, java and platform != "starling")
                         if "java" in enabled:
                             self.assertEqual({name for name, job in companions["jobs"].items()
                                               if evaluate.condition(job["if"])}, apps - {"starling"})
+
+
+    def test_mobile_packages_require_a_successful_native_game_and_the_correct_companion(self):
+        jobs = yaml.safe_load((ROOT / ".github/workflows/mobile-build.yml").read_text())["jobs"]
+        java = yaml.safe_load((ROOT / jobs["java"]["uses"]).read_text())["jobs"]
+        for platform in ("ios", "android"):
+            pair = jobs["package-" + platform]
+            self.assertEqual(set(pair["needs"]), {platform, "java"})
+            for result, cancelled, expected in (("failure", False, False), ("skipped", False, False),
+                                                  ("success", True, False), ("success", False, True)):
+                evaluate = Expressions({"inputs": {"platform": "both", "companions": True},
+                                        "cancelled": cancelled, "needs": {platform: {"result": result}}})
+                self.assertEqual(evaluate.condition(pair["if"]), expected)
+            sources = {job["steps"][-1]["with"]["name"] for job in (jobs[platform], java[platform])}
+            self.assertEqual({s["with"]["name"] for s in pair["steps"]
+                              if s.get("uses", "").startswith("actions/download-artifact@")}, sources)
+            self.assertFalse(pair["steps"][-1]["with"]["archive"])
 
 
 @unittest.skipUnless(BASH, "the mode step runs in bash")

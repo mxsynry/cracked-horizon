@@ -593,12 +593,12 @@ MCP: `instance_version`.
 
 ## `horizon-launcher instance export`
 
-Export an instance (or a port) to share: its settings, packs, Horizon mods and the worlds named, as a .mrpack (resource packs from Modrinth listed by download) or a zip. Never logs, screenshots or account data; worlds go without their per-player files. The saved Multiplayer server list, including its addresses, is also included.
+Export an instance (or a port) to share: its settings, packs, Horizon mods and the worlds named, as a .mrpack, .zip, .hfmc, .sfmc, .fmcpack or .fmczip. Never logs, screenshots or account data; worlds go without their per-player files. The saved Multiplayer server list, including its addresses, is also included.
 
     horizon-launcher instance export [INSTANCE]
 
 - `INSTANCE`: The instance (default: the selected one)
-- `--format` (mrpack, zip)
+- `--format` (mrpack, zip, hfmc, sfmc, fmcpack, fmczip)
 - `--world`: A world to put in it (its name or folder); repeat for more
 - `--out`: Where to write it (default: "<name>.mrpack" in the current folder)
 
@@ -1072,6 +1072,28 @@ Delete the toolchain and the native builds' Cargo home.
     horizon-launcher rust remove
 
 MCP: `rust_remove`.
+
+## `horizon-launcher servers export`
+
+Export a stopped local server, including its world, portable settings and mods.
+
+    horizon-launcher servers export --out <OUT> <SERVER>
+
+- `SERVER`: Name or folder of the local server
+- `--out`: Destination ending in .hfmc (Horizon) or .sfmc (Sunrise)
+
+MCP: `servers_export`.
+
+## `horizon-launcher servers import`
+
+Extract server data to a new folder without launching it.
+
+    horizon-launcher servers import --out <OUT> <FILE>
+
+- `FILE`
+- `--out`
+
+MCP: `servers_import`.
 
 ## `horizon-launcher servers list`
 

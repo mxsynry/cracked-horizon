@@ -1,0 +1,317 @@
+diff --git a/Natives/AccountListViewController.m b/Natives/AccountListViewController.m
+index f1d9dbfe02dcf87f7032a782a86db9443d249c9d..9242300b5bdde1adac4f42a33d2700d0622ec7f2 100644
+--- a/Natives/AccountListViewController.m
++++ b/Natives/AccountListViewController.m
+@@ -35,7 +35,10 @@
+         BOOL isDir = NO;
+         [fm fileExistsAtPath:path isDirectory:(&isDir)];
+         if(!isDir && [file hasSuffix:@".json"]) {
+-            [self.accountList addObject:parseJSONFromFile(path)];
++            NSDictionary *account = parseJSONFromFile(path);
++            if ([account[@"username"] isKindOfClass:NSString.class] && [account[@"username"] length]) {
++                [self.accountList addObject:account];
++            }
+         }
+     }
+ 
+@@ -44,7 +47,7 @@
+ 
+ - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section
+ {
+-    return self.accountList.count + 1;
++    return self.accountList.count + 2;
+ }
+ 
+ - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath
+@@ -55,9 +58,11 @@
+         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"cell"];
+     }
+ 
+-    if (indexPath.row == self.accountList.count) {
++    if (indexPath.row >= self.accountList.count) {
++        BOOL offline = indexPath.row == self.accountList.count;
+         cell.imageView.image = [UIImage imageNamed:@"IconAdd"];
+-        cell.textLabel.text = localize(@"login.option.add", nil);
++        cell.textLabel.text = offline ? @"Add offline player" : @"Add Microsoft account";
++        cell.detailTextLabel.text = offline ? @"Play installed versions by name" : @"Install versions and play online";
+         return cell;
+     }
+ 
+@@ -76,7 +81,9 @@
+     }
+ 
+     cell.imageView.contentMode = UIViewContentModeCenter;
+-    [cell.imageView setImageWithURL:[NSURL URLWithString:[selected[@"profilePicURL"] stringByReplacingOccurrencesOfString:@"\\/" withString:@"/"]] placeholderImage:[UIImage imageNamed:@"DefaultAccount"]];
++    NSString *avatar = selected[@"profilePicURL"];
++    NSURL *url = avatar.length ? [NSURL URLWithString:avatar] : nil;
++    [cell.imageView setImageWithURL:url placeholderImage:[UIImage imageNamed:@"DefaultAccount"]];
+ 
+     return cell;
+ }
+@@ -85,8 +92,9 @@
+     [tableView deselectRowAtIndexPath:indexPath animated:NO];
+     UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:indexPath];
+ 
+-    if (indexPath.row == self.accountList.count) {
+-        [self actionAddAccount:cell];
++    if (indexPath.row >= self.accountList.count) {
++        if (indexPath.row == self.accountList.count) [self actionLoginLocal:cell];
++        else [self actionLoginMicrosoft:cell];
+         return;
+     }
+ 
+@@ -124,7 +132,7 @@
+ 
+ - (UITableViewCellEditingStyle)tableView:(UITableView *)tableView editingStyleForRowAtIndexPath:(NSIndexPath *)indexPath
+ {
+-    if (indexPath.row == self.accountList.count) {
++    if (indexPath.row >= self.accountList.count) {
+         return UITableViewCellEditingStyleNone;
+     } else {
+         return UITableViewCellEditingStyleDelete;
+@@ -140,55 +148,37 @@
+     return result;
+ }
+ 
+-- (void)actionAddAccount:(UITableViewCell *)sender {
+-    UIAlertController *picker = [UIAlertController alertControllerWithTitle:nil message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+-    UIAlertAction *actionMicrosoft = [UIAlertAction actionWithTitle:localize(@"login.option.microsoft", nil) style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+-        [self actionLoginMicrosoft:sender];
+-    }];
+-    [picker addAction:actionMicrosoft];
+-    UIAlertAction *actionLocal = [UIAlertAction actionWithTitle:localize(@"login.option.local", nil) style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+-        [self actionLoginLocal:sender];
+-    }];
+-    [picker addAction:actionLocal];
+-    UIAlertAction *cancel = [UIAlertAction actionWithTitle:localize(@"Cancel", nil) style:UIAlertActionStyleCancel handler:nil];
+-    [picker addAction:cancel];
+-
+-    picker.popoverPresentationController.sourceView = sender;
+-    picker.popoverPresentationController.sourceRect = sender.bounds;
+-
+-    [self presentViewController:picker animated:YES completion:nil];
+-}
+-
+ - (void)actionLoginLocal:(UIView *)sender {
+-    if (getPrefBool(@"warnings.local_warn")) {
+-        setPrefBool(@"warnings.local_warn", NO);
+-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:localize(@"login.warn.title.localmode", nil) message:localize(@"login.warn.message.localmode", nil) preferredStyle:UIAlertControllerStyleActionSheet];
+-        alert.popoverPresentationController.sourceView = sender;
+-        alert.popoverPresentationController.sourceRect = sender.bounds;
+-        UIAlertAction *ok = [UIAlertAction actionWithTitle:localize(@"OK", nil) style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {[self actionLoginLocal:sender];}];
+-        [alert addAction:ok];
+-        [self presentViewController:alert animated:YES completion:nil];
+-        return;
+-    }
+-    UIAlertController *controller = [UIAlertController alertControllerWithTitle:localize(@"Sign in", nil) message:localize(@"login.option.local", nil) preferredStyle:UIAlertControllerStyleAlert];
+-    [controller addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+-        textField.placeholder = localize(@"login.alert.field.username", nil);
+-        textField.clearButtonMode = UITextFieldViewModeWhileEditing;
+-        textField.borderStyle = UITextBorderStyleRoundedRect;
++    UIAlertController *controller = [UIAlertController alertControllerWithTitle:@"Offline player"
++        message:@"Enter 3–16 letters, numbers or underscores. Use a version already installed on this device."
++        preferredStyle:UIAlertControllerStyleAlert];
++    [controller addTextFieldWithConfigurationHandler:^(UITextField *field) {
++        field.placeholder = localize(@"login.alert.field.username", nil);
++        field.autocorrectionType = UITextAutocorrectionTypeNo;
++        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+     }];
+-    [controller addAction:[UIAlertAction actionWithTitle:localize(@"OK", nil) style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+-        NSArray *textFields = controller.textFields;
+-        UITextField *usernameField = textFields[0];
+-        if (usernameField.text.length < 3 || usernameField.text.length > 16) {
+-            controller.message = localize(@"login.error.username.outOfRange", nil);
+-            [self presentViewController:controller animated:YES completion:nil];
+-        } else {
+-            id callback = ^(id status, BOOL success) {
+-                self.whenItemSelected();
+-                [self dismissViewControllerAnimated:YES completion:nil];
+-            };
+-            [[[LocalAuthenticator alloc] initWithInput:usernameField.text] loginWithCallback:callback];
++    UITextField *field = controller.textFields.firstObject;
++    [controller addAction:[UIAlertAction actionWithTitle:@"Use offline" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
++        NSString *name = [field.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
++        if (name.length < 3 || name.length > 16 ||
++            [name rangeOfString:@"[^A-Za-z0-9_]" options:NSRegularExpressionSearch].location != NSNotFound) {
++            showDialog(@"Offline player", @"Use 3–16 letters, numbers or underscores.");
++            return;
++        }
++        NSString *path = [NSString stringWithFormat:@"%s/accounts/%@.json", getenv("AME_HOME"), name];
++        if ([NSFileManager.defaultManager fileExistsAtPath:path]) {
++            showDialog(@"Name already saved", @"Choose the existing player or use a different name.");
++            return;
+         }
++        BaseAuthenticator *previous = BaseAuthenticator.current;
++        LocalAuthenticator *player = [[LocalAuthenticator alloc] initWithInput:name];
++        [player loginWithCallback:^(id status, BOOL success) {
++            if (!success) {
++                BaseAuthenticator.current = previous;
++                return;
++            }
++            [self dismissViewControllerAnimated:YES completion:self.whenItemSelected];
++        }];
+     }]];
+     [controller addAction:[UIAlertAction actionWithTitle:localize(@"Cancel", nil) style:UIAlertActionStyleCancel handler:nil]];
+     [self presentViewController:controller animated:YES completion:nil];
+@@ -258,24 +248,20 @@
+ }
+ 
+ - (void)callbackMicrosoftAuth:(id)status success:(BOOL)success forCell:(UITableViewCell *)cell {
+-    if (status != nil) {
+-        if (success) {
+-            cell.detailTextLabel.text = status;
+-        } else {
+-            self.modalInPresentation = NO;
+-            self.tableView.userInteractionEnabled = YES;
+-            [self removeActivityIndicatorFrom:cell];
+-            cell.detailTextLabel.text = [status localizedDescription];
+-            NSData *errorData = ((NSError *)status).userInfo[AFNetworkingOperationFailingURLResponseDataErrorKey];
+-            NSString *errorStr = [[NSString alloc] initWithData:errorData encoding:NSUTF8StringEncoding];
+-            NSLog(@"[MSA] Error: %@", errorStr);
+-            showDialog(localize(@"Error", nil), errorStr);
+-        }
+-    } else if (success) {
+-        self.whenItemSelected();
+-        [self removeActivityIndicatorFrom:cell];
+-        [self dismissViewControllerAnimated:YES completion:nil];
++    if (success && status != nil) {
++        cell.detailTextLabel.text = [status description];
++        return;
++    }
++    self.modalInPresentation = NO;
++    self.tableView.userInteractionEnabled = YES;
++    [self removeActivityIndicatorFrom:cell];
++    if (!success) {
++        BaseAuthenticator.current = nil;
++        cell.detailTextLabel.text = @"Sign in again or select an offline player";
++        showDialog(@"Microsoft account offline", @"Sign in again to refresh your session or select an offline player for installed versions.");
++        return;
+     }
++    [self dismissViewControllerAnimated:YES completion:self.whenItemSelected];
+ }
+ 
+ #pragma mark - UIPopoverPresentationControllerDelegate
+diff --git a/Natives/LauncherMenuViewController.m b/Natives/LauncherMenuViewController.m
+index e82c1afa20c05aa12b426f5d4c157246fef693d6..a377a15f4299808fbbd4778a760261b7da029849 100644
+--- a/Natives/LauncherMenuViewController.m
++++ b/Natives/LauncherMenuViewController.m
+@@ -64,6 +64,12 @@
+         [LauncherMenuCustomItem vcClass:LauncherProfilesViewController.class],
+         [LauncherMenuCustomItem vcClass:LauncherPreferencesViewController.class],
+     ].mutableCopy;
++    [self.options addObject:(id)[LauncherMenuCustomItem title:@"Open Horizon" imageName:@"AppLogo" action:^{
++        NSURL *home = [NSURL URLWithString:@"horizonoffline://home"];
++        [UIApplication.sharedApplication openURL:home options:@{} completionHandler:^(BOOL opened) {
++            if (!opened) showDialog(@"Horizon Mobile", @"Install and sign Horizon-Mobile-iOS-unsigned.ipa from Install-Horizon-iOS.zip. This app runs Vanilla Java.");
++        }];
++    }]];
+     if (realUIIdiom != UIUserInterfaceIdiomTV) {
+         [self.options addObject:(id)[LauncherMenuCustomItem
+                                      title:localize(@"launcher.menu.custom_controls", nil)
+@@ -172,7 +178,8 @@
+ 
+         self.accountButton.titleEdgeInsets = UIEdgeInsetsMake(0, 4, 0, -4);
+         self.accountButton.imageView.contentMode = UIViewContentModeScaleAspectFit;
+-        self.accountButton.titleLabel.lineBreakMode = NSLineBreakByWordWrapping;
++        self.accountButton.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
++        self.accountButton.titleLabel.numberOfLines = 2;
+         self.accountBtnItem = [[UIBarButtonItem alloc] initWithCustomView:self.accountButton];
+     }
+ 
+@@ -255,8 +262,7 @@
+     vc.whenItemSelected = ^void() {
+         setPrefObject(@"internal.selected_account", BaseAuthenticator.current.authData[@"username"]);
+         [self updateAccountInfo];
+-        if (sender != self.accountButton) {
+-            // Called from the play button, so call back to continue
++        if (sender != self.accountButton && [sender isKindOfClass:UIControl.class]) {
+             [sender sendActionsForControlEvents:UIControlEventPrimaryActionTriggered];
+         }
+     };
+@@ -279,7 +285,7 @@
+         if((size.width / 3) > 200) {
+             [self.accountButton setAttributedTitle:[[NSAttributedString alloc] initWithString:localize(@"login.option.select", nil)] forState:UIControlStateNormal];
+         } else {
+-            [self.accountButton setAttributedTitle:(NSAttributedString *)@"" forState:UIControlStateNormal];
++            [self.accountButton setAttributedTitle:[[NSAttributedString alloc] initWithString:@"Accounts"] forState:UIControlStateNormal];
+         }
+         [self.accountButton setImage:[UIImage imageNamed:@"DefaultAccount"] forState:UIControlStateNormal];
+         [self.accountButton sizeToFit];
+@@ -316,11 +322,12 @@
+     if((size.width / 3) > 200) {
+         [self.accountButton setAttributedTitle:title forState:UIControlStateNormal];
+     } else {
+-        [self.accountButton setAttributedTitle:(NSAttributedString *)@"" forState:UIControlStateNormal];
++        [self.accountButton setAttributedTitle:[[NSAttributedString alloc] initWithString:selected[@"username"] attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:12]}] forState:UIControlStateNormal];
+     }
+     
+     // TODO: Add caching mechanism for profile pictures
+-    NSURL *url = [NSURL URLWithString:[selected[@"profilePicURL"] stringByReplacingOccurrencesOfString:@"\\/" withString:@"/"]];
++    NSString *avatar = [selected[@"profilePicURL"] stringByReplacingOccurrencesOfString:@"\\/" withString:@"/"];
++    NSURL *url = avatar.length ? [NSURL URLWithString:avatar] : nil;
+     UIImage *placeholder = [UIImage imageNamed:@"DefaultAccount"];
+     [self.accountButton setImageForState:UIControlStateNormal withURL:url placeholderImage:placeholder];
+     [self.accountButton.imageView setImageWithURL:url placeholderImage:placeholder];
+diff --git a/Natives/LauncherNavigationController.m b/Natives/LauncherNavigationController.m
+index fcd2ccfd98a122ccabfd963320555b63669c09e4..c0c4b6c05b55437f39bb00d92e8a53a3c594577b 100644
+--- a/Natives/LauncherNavigationController.m
++++ b/Natives/LauncherNavigationController.m
+@@ -136,13 +136,13 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+         // Perform token refreshment on startup
+         [self setInteractionEnabled:NO forDownloading:NO];
+         id callback = ^(id status, BOOL success) {
+-            status = [status description];
+-            self.progressText.text = status;
+-            if (status == nil) {
+-                [self setInteractionEnabled:YES forDownloading:NO];
+-            } else if (!success) {
+-                showDialog(localize(@"Error", nil), status);
+-            }
++            dispatch_async(dispatch_get_main_queue(), ^{
++                self.progressText.text = [status description];
++                if (!status || !success) [self setInteractionEnabled:YES forDownloading:NO];
++                if (!success) {
++                    showDialog(@"Microsoft account offline", @"Sign in again to refresh your session or select an offline player for installed versions.");
++                }
++            });
+         };
+         [BaseAuthenticator.current refreshTokenWithCallback:callback];
+     }
+@@ -181,7 +181,10 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+ }
+ 
+ - (void)fetchRemoteVersionList {
+-    [(id)(self.buttonInstall ?: self.buttonInstallItem) setEnabled:NO];
++    // Local versions can open while the online catalog is loading.
++    if (![BaseAuthenticator.current isKindOfClass:MicrosoftAuthenticator.class]) {
++        [(id)(self.buttonInstall ?: self.buttonInstallItem) setEnabled:YES];
++    }
+     remoteVersionList = @[
+         @{@"id": @"latest-release", @"type": @"release"},
+         @{@"id": @"latest-snapshot", @"type": @"snapshot"}
+diff --git a/Natives/MinecraftResourceDownloadTask.m b/Natives/MinecraftResourceDownloadTask.m
+index ee1f40f26ac35c28cf7bcd0c8a932d1cf57e0915..d05f0b0afe6ea8b8306dfb507f5dadd631ea02d3 100644
+--- a/Natives/MinecraftResourceDownloadTask.m
++++ b/Natives/MinecraftResourceDownloadTask.m
+@@ -319,7 +319,7 @@
+     if (!accessible) {
+         [self.progress cancel];
+         if (show) {
+-            [self finishDownloadWithErrorString:@"Minecraft can't be legally installed when logged in with a local account. Please switch to an online account to continue."];
++            [self finishDownloadWithErrorString:@"This Java installation is incomplete. Restore the files from your installation or sign in to download missing files. Horizon and Clean Horizon run in the Horizon app."];
+         }
+     }
+     return accessible;
+diff --git a/Natives/authenticator/LocalAuthenticator.m b/Natives/authenticator/LocalAuthenticator.m
+index 15e288f70baedb89a9fb05713af035175c2cfd01..8315dae79e23bd0a12a6775d68c602369d37cdc5 100644
+--- a/Natives/authenticator/LocalAuthenticator.m
++++ b/Natives/authenticator/LocalAuthenticator.m
+@@ -4,7 +4,7 @@
+ 
+ - (void)loginWithCallback:(Callback)callback {
+     self.authData[@"oldusername"] = self.authData[@"username"] = self.authData[@"input"];
+-    self.authData[@"profileId"] = @"00000000-0000-0000-0000-000000000000";
++    self.authData[@"profileId"] = NSUUID.UUID.UUIDString;
+     callback(nil, [super saveChanges]);
+ }
+ 

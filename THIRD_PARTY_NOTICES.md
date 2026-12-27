@@ -1,5 +1,17 @@
 # Third-party notices
 
+## Horizon Offline integrations
+
+[Project credits](CREDITS.md) identify the source revisions and contributors for each application. Each mobile build includes its own license and source archive. Desktop server packages include HorizonX's license and notices.
+
+The [browser resource packer](packaging/browser/resources.py) adapts
+[tools/browser.py from Horizon Web](https://forgejo.ekaii.fr/exo/horizon-web/src/commit/10ed8d0864ca10248424fa62606f99757111e430/tools/browser.py)
+under LGPL-3.0-or-later. The web download includes its upstream notices, license and the SIL Open Font Licenses for Bricolage Grotesque and Geist.
+
+The [FolaMC compatibility test](launcher/tests/folamc.rs) adapts reader definitions from
+[FolaMC's Java launcher core](https://github.com/Fola-Org/FolaMC/tree/c86796298171e3b091a3bc66a7b300ce37e32ab6/src/lib/launcher-core/src/java)
+under [GPL-3.0-or-later](LICENSES/GPL-3.0.txt). Its [original notice](launcher/tests/fixtures/folamc-NOTICE.txt) is included. The test is built separately from the launcher.
+
 ## cap-std / cap-fs-ext
 
 `horizon-client` directly uses `cap-std` and `cap-fs-ext` 3.4.6 from

@@ -13,7 +13,7 @@
 //! Only what an instance holds is taken from a shared zip ([`crate::export::FILES`],
 //! [`crate::export::FOLDERS`], `saves/`), and every path is checked to stay inside its folder.
 use crate::browser::{download, installed, FileRef};
-use crate::export::{FILES, FOLDERS};
+use crate::export::{portable, FILES, FOLDERS};
 use crate::instances::{self, Instance};
 use crate::packs;
 use horizon_port_pack::zip_intake::{self, Archive};
@@ -28,6 +28,8 @@ const OVERRIDES: [&str; 2] = ["overrides/", "client-overrides/"];
 /// What a dropped file is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dropped {
+    /// A portable server. Restored separately, without installing or starting any program.
+    Server,
     /// A shared instance: a new instance is made from it.
     Instance,
     /// A Java modpack, for the Modpacks import.
@@ -62,7 +64,12 @@ fn name_of(file: &Path) -> String {
 
 fn read_index(zip: &mut Archive<fs::File>) -> Result<serde_json::Value, String> {
     let mut text = Vec::new();
-    zip.by_name(INDEX)
+    let index = if zip.index_for_name(INDEX).is_some() {
+        INDEX
+    } else {
+        "fmcpack.index.json"
+    };
+    zip.by_name(index)
         .map_err(|_| format!("It has no {INDEX}: not a .mrpack."))?
         .take(16 << 20)
         .read_to_end(&mut text)
@@ -83,7 +90,20 @@ pub fn what(file: &Path) -> Result<Dropped, String> {
         // one to say why a file with this name is not a game -- a better answer
         // than this function's "nothing in it that Horizon reads".
         Some("exe" | "gz" | "tgz") => return Ok(Dropped::Build),
-        Some("mrpack") => {
+        Some("hfmc" | "sfmc" | "fmczip") => {
+            let mut zip = open(file)?;
+            if ext.as_deref() == Some("fmczip") && portable::java_index(&mut zip)?.is_some() {
+                return Ok(Dropped::Modpack);
+            }
+            let extension = ext.as_deref().unwrap_or_default();
+            if zip.index_for_name("server/server.toml").is_some() {
+                portable::inspect(&mut zip, extension, "server")?;
+                return Ok(Dropped::Server);
+            }
+            portable::inspect(&mut zip, extension, "client")?;
+            return Ok(Dropped::Instance);
+        }
+        Some("mrpack" | "fmcpack") => {
             let index = read_index(&mut open(file)?)?;
             let loaders = index["dependencies"]
                 .as_object()
@@ -201,7 +221,15 @@ pub fn import_into(
 
 /// A `.mrpack`'s index.
 pub fn mrpack_index(file: &Path) -> Result<serde_json::Value, String> {
-    read_index(&mut open(file)?)
+    let mut zip = open(file)?;
+    if file
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("fmczip"))
+    {
+        return portable::java_index(&mut zip)?
+            .ok_or_else(|| "Choose a Java .fmczip instance.".into());
+    }
+    read_index(&mut zip)
 }
 
 /// A `.mrpack`, with or without mod loaders, into the Java instance `create` makes
@@ -225,7 +253,19 @@ fn import_any(
     limit: u64,
 ) -> Result<Instance, String> {
     let mut zip = open(file)?;
-    let mrpack = zip.index_for_name(INDEX).is_some();
+    let ext = file
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    let portable_name = match ext.as_str() {
+        "fmczip" if java => portable::java_index(&mut zip)?
+            .and_then(|index| index["name"].as_str().map(str::to_owned)),
+        "hfmc" | "sfmc" | "fmczip" => Some(portable::inspect(&mut zip, &ext, "client")?),
+        _ => None,
+    };
+    let mrpack = zip.index_for_name(INDEX).is_some()
+        || (ext == "fmcpack" && zip.index_for_name("fmcpack.index.json").is_some());
     let index = match mrpack {
         true => Some(read_index(&mut zip)?),
         false => None,
@@ -240,6 +280,7 @@ fn import_any(
         .map(str::trim)
         .filter(|n| !n.is_empty())
         .map(str::to_string)
+        .or(portable_name)
         .unwrap_or(stem);
     let instance = (1..20)
         .map(|n| match n {
@@ -274,6 +315,7 @@ fn fill(
     progress: &dyn Fn(&str, f32),
     limit: u64,
 ) -> Result<(), String> {
+    let bundled = index.is_none() && zip.index_for_name("fola.instance.json").is_some();
     let count = zip.len();
     // Modrinth's layers: `client-overrides/` is copied over `overrides/`, whatever order the
     // archive keeps them in (a zip tool that sorts its entries puts `client-overrides/` first).
@@ -292,6 +334,10 @@ fn fill(
         let relative = match index {
             Some(_) => match OVERRIDES.iter().find_map(|o| name.strip_prefix(o)) {
                 Some(r) => r.to_string(),
+                None => continue,
+            },
+            None if bundled => match name.strip_prefix("minecraft/") {
+                Some(relative) => relative.to_owned(),
                 None => continue,
             },
             None => name.clone(),

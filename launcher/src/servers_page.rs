@@ -3100,6 +3100,57 @@ impl Launcher {
                     }),
             ),
         );
+        if let Some(entry) =
+            self.servers.list.iter().find(|entry| {
+                entry.host.is_none() && Some(&entry.dir) == self.servers.open.as_ref()
+            })
+        {
+            use horizon_launcher::export::{self, Format};
+            let mut controls = div().flex().flex_wrap().gap(px(8.));
+            for (format, label) in [
+                (Format::Hfmc, "Horizon (.hfmc)"),
+                (Format::Sfmc, "Sunrise (.sfmc)"),
+            ] {
+                let b = button(
+                    SharedString::from(format!("share-{}", format.extension())),
+                    label,
+                    Kind::Secondary,
+                    &t,
+                );
+                let server = entry.clone();
+                controls = controls.child(if idle && !status.running() {
+                    b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        let server = server.clone();
+                        this.server_job("Exporting server", move |_| {
+                            let out = export::free_path(
+                                &backend::data_dir().join("exports"),
+                                &server.name,
+                                format,
+                            );
+                            export::portable::export_server(&server, format, &out)
+                                .map_err(Problem::plain)?;
+                            Ok(trf(
+                                "Exported {file}",
+                                &[("file", &out.display().to_string())],
+                            ))
+                        });
+                        cx.notify();
+                    }))
+                } else {
+                    disabled(b)
+                });
+            }
+            tab = tab.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(text(theme::CAPTION).text_color(t.muted).child(tr(
+                        "Stop the server to export its world, mods and portable settings.",
+                    )))
+                    .child(controls),
+            );
+        }
         if self.older_horizon() {
             return tab
                 .child(text(theme::UI).text_color(t.muted).child(tr(

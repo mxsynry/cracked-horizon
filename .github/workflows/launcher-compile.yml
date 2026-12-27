@@ -182,7 +182,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: SaphirePay/HorizonX
-          ref: d901cc9e0fecb118641b9ea5b5c6136b92c7e9e6
+          ref: 06c32e480571f14bd74f94ed6166b79370a595a1
           persist-credentials: false
           path: engine-source
           sparse-checkout: horizonsx
@@ -303,6 +303,13 @@ jobs:
           pattern: Horizon-*
           merge-multiple: true
           path: dist
+      - name: Download the complete mobile packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: Install-Horizon-*.zip
+          merge-multiple: true
+          skip-decompress: true
+          path: dist
       - name: Create draft with checksums
         env:
           GH_TOKEN: ${{ github.token }}
@@ -326,6 +333,8 @@ jobs:
             Horizon-Offline-macOS-Intel.zip
             Horizon-Offline-windows-x64.zip
             Horizon-Offline-windows-arm64.zip
+            Install-Horizon-iOS.zip
+            Install-Horizon-Android.zip
             Horizon-Mobile-Android-arm64.apk
             Horizon-Mobile-Android-arm64-build-info.zip
             Horizon-Starling-Android-arm64.apk

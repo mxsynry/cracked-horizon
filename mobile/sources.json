@@ -23,6 +23,12 @@
           "https://github.com/horizon-rust/horizon/tree/ef86f5aa4e2732878c5a00dfc35b4fd3f4e966dc/crates/horizon-protocol",
           "Horizon Offline motion controls and guest sessions"
         ]
+      },
+      {
+        "file": "android/distribution.patch",
+        "from": [
+          "Horizon Offline release selection and Vanilla companion discovery"
+        ]
       }
     ],
     "catalog": "crates/horizon-client/src/android/vanilla-releases.txt",
@@ -55,6 +61,12 @@
           "https://github.com/horizon-rust/horizon/tree/ef86f5aa4e2732878c5a00dfc35b4fd3f4e966dc/crates/horizon-protocol",
           "Horizon Offline motion controls, iOS Liquid Glass, and guest sessions"
         ]
+      },
+      {
+        "file": "ios/profiles.patch",
+        "from": [
+          "Horizon Offline profiles, native library, updates and game file import"
+        ]
       }
     ],
     "catalog": "packaging/ios/Launcher/vanilla-releases.txt"
@@ -70,6 +82,12 @@
           "Horizon Offline release handoff",
           "https://github.com/DumDum192/Amethyst-Offline/tree/d915ec3d59c4937b0a0407ca1c31d420697a7012"
         ]
+      },
+      {
+        "file": "vanilla/android-profiles.patch",
+        "from": [
+          "Horizon Offline local players and return to Horizon on Android"
+        ]
       }
     ],
     "catalog": "app_pojavlauncher/src/main/assets/vanilla-releases.txt"
@@ -84,6 +102,12 @@
         "from": [
           "Horizon Offline release handoff",
           "https://github.com/DumDum192/Amethyst-Offline/tree/d915ec3d59c4937b0a0407ca1c31d420697a7012"
+        ]
+      },
+      {
+        "file": "vanilla/ios-profiles.patch",
+        "from": [
+          "Horizon Offline local players and return to Horizon on iOS"
         ]
       }
     ],

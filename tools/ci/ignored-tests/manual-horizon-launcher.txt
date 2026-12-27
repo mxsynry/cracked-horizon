@@ -14,3 +14,4 @@ horizon-launcher rust_toolchain::tests::managed_arm64_toolchain_builds_the_game 
 horizon-launcher storage::inventory::eviction_tests::allocated_forty_gib_cleanup_proof by-hand manual # manual allocated 40 GiB proof; requires HORIZON_EVICTION_PROOF_ROOT in checkout scratch
 horizon-launcher telemetry::tests::official_count_follows_the_srv_record by-hand manual # asks the live official server
 horizon-launcher downloads::tests::benchmark_download_pipeline by-hand manual # local download throughput benchmark; run explicitly in a fresh process per mode
+horizon-launcher skins::tests::public_skin_lookups by-hand manual # contacts live public profile services

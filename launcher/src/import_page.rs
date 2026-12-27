@@ -33,6 +33,7 @@ impl Launcher {
             match import::what(&file) {
                 Err(e) => self.importing.note = Some(Err(e)),
                 Ok(Dropped::Instance) => self.import_instance(file, cx),
+                Ok(Dropped::Server) => self.restore_server_files(file, cx),
                 // The same import the Versions page's Import button starts. It
                 // reports through `Msg::Imported`, which the Versions page
                 // already shows, so the note here only says it began -- and
@@ -49,9 +50,12 @@ impl Launcher {
                     self.importing.note = Some(Ok(tr("Importing…").to_owned()));
                 }
                 Ok(Dropped::Modpack) => {
-                    if self.selected_instance().is_some_and(|i| i.java.is_some())
-                        && file.extension().is_some_and(|ext| ext == "mrpack")
-                    {
+                    if file.extension().is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("fmczip")
+                            || ext.eq_ignore_ascii_case("fmcpack")
+                            || (ext.eq_ignore_ascii_case("mrpack")
+                                && self.selected_instance().is_some_and(|i| i.java.is_some()))
+                    }) {
                         self.import_java_pack(file, cx);
                     } else {
                         self.show_modpack(None);
@@ -86,6 +90,29 @@ impl Launcher {
         }
     }
 
+    fn restore_server_files(&mut self, file: PathBuf, cx: &mut Context<Self>) {
+        self.importing.busy += 1;
+        self.importing.note = None;
+        let task = cx
+            .background_executor()
+            .spawn(async move { horizon_launcher::export::portable::restore_copy(&file) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.importing.busy -= 1;
+                this.importing.note = Some(result.map(|path| {
+                    crate::glass_toast::open(cx, &path);
+                    trf(
+                        "Server data restored to {folder}. Review the files before using them.",
+                        &[("folder", &path.display().to_string())],
+                    )
+                }));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn import_instance(&mut self, file: PathBuf, cx: &mut Context<Self>) {
         self.importing.busy += 1;
         self.importing.note = None;
@@ -115,7 +142,14 @@ impl Launcher {
         self.importing.busy += 1;
         self.importing.note = None;
         let task = cx.background_executor().spawn(async move {
-            horizon_launcher::java_pack::install_mrpack(&file, None, &|_, _| {})
+            if file
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("mrpack"))
+            {
+                horizon_launcher::java_pack::install_mrpack(&file, None, &|_, _| {})
+            } else {
+                horizon_launcher::instances_mrpack::import(&file, &|_, _| {})
+            }
         });
         cx.spawn(async move |this, cx| {
             let made = task.await;

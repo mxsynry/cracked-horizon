@@ -91,7 +91,7 @@ def archive(entries):
 class StarlingApkTests(unittest.TestCase):
     def apk(self, *, machine=183, wasm=b"\0asm\1\0\0\0\1", exporter=b"class"):
         kit = archive({
-            "research-lock.json": '{"minecraft":{"version":"26.3"}}',
+            "research-lock.json": json.dumps({"minecraft": {"version": "test-release"}}),
             "exporters/manifest.json": json.dumps({"classes": {"Test.class": hashlib.sha256(b"class").hexdigest()}}),
             "exporters/Test.class": exporter,
         })

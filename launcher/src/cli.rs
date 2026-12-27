@@ -68,6 +68,20 @@ enum RustCmd {
 }
 #[derive(Subcommand)]
 enum ServersCmd {
+    /// Export a stopped local server, including its world, portable settings and mods
+    Export {
+        /// Name or folder of the local server
+        server: String,
+        /// Destination ending in .hfmc (Horizon) or .sfmc (Sunrise)
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Extract server data to a new folder without launching it
+    Import {
+        file: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// The servers, their folder and whether they run
     List,
     /// Create a server; with no options it is a new world, survival, normal, 10 players, friends only
@@ -347,7 +361,7 @@ enum InstanceCmd {
     /// Keep an instance on one installed Horizon version, or "latest" to follow updates again
     Version { instance: String, version: String },
     /// Export an instance (or a port) to share: its settings, packs, Horizon mods and the worlds
-    /// named, as a .mrpack (resource packs from Modrinth listed by download) or a zip. Never
+    /// named, as a .mrpack, .zip, .hfmc, .sfmc, .fmcpack or .fmczip. Never
     /// logs, screenshots or account data; worlds go without their per-player files.
     /// The saved Multiplayer server list, including its addresses, is also included.
     Export {
@@ -444,6 +458,14 @@ enum ExportFormat {
     Mrpack,
     /// The game folder's layout, zipped
     Zip,
+    /// Horizon portable client
+    Hfmc,
+    /// Sunrise portable client
+    Sfmc,
+    /// FolaMC manifest with Modrinth downloads
+    Fmcpack,
+    /// FolaMC self-contained bundle
+    Fmczip,
 }
 
 #[derive(Subcommand)]
@@ -2400,6 +2422,35 @@ fn servers(action: ServersCmd, as_json: bool) -> Result<(), String> {
             })
     };
     match action {
+        ServersCmd::Export { server, out } => {
+            use horizon_launcher::export::{portable, Format};
+            let format = match out
+                .extension()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "hfmc" => Format::Hfmc,
+                "sfmc" => Format::Sfmc,
+                _ => return Err("Choose a .hfmc or .sfmc filename.".into()),
+            };
+            let entry = find(&server)?;
+            portable::export_server(&entry, format, &out)?;
+            if as_json {
+                json(serde_json::json!({"name":entry.name, "path":out}));
+            } else {
+                println!("Exported {} to {}", entry.name, out.display());
+            }
+        }
+        ServersCmd::Import { file, out } => {
+            let name = horizon_launcher::export::portable::import_server(&file, &out)?;
+            if as_json {
+                json(serde_json::json!({"name":name, "path":out}));
+            } else {
+                println!("Restored {name} to {}", out.display());
+            }
+        }
         ServersCmd::List => {
             let list = servers::list();
             if as_json {
@@ -3528,6 +3579,20 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
                         );
                     }
                 }
+                Dropped::Modpack
+                    if file.extension().is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("fmczip") || ext.eq_ignore_ascii_case("fmcpack")
+                    }) =>
+                {
+                    let i = horizon_launcher::instances_mrpack::import(&file, &|line, _| {
+                        eprintln!("{line}")
+                    })?;
+                    if as_json {
+                        json(value(&i, false));
+                    } else {
+                        println!("Imported {}", i.name);
+                    }
+                }
                 Dropped::Modpack => {
                     let pack = modpacks::import(&file, &|line: String| eprintln!("{line}"))?;
                     println!("{} ({})", modpacks::outcome(&pack), pack.summary());
@@ -3539,6 +3604,12 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
                 // A game build is its own command: it installs a version
                 // rather than touching an instance, and takes a `--version` to
                 // say which release's game files it plays with.
+                Dropped::Server => {
+                    return Err(
+                        "Use servers import <file> --out <new-folder> to restore server data."
+                            .into(),
+                    )
+                }
                 Dropped::Build => {
                     let tag = horizon_launcher::build_import::import(&file, None)?;
                     if as_json {
@@ -3581,14 +3652,20 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
             let format = match format {
                 ExportFormat::Mrpack => Format::Mrpack,
                 ExportFormat::Zip => Format::Zip,
+                ExportFormat::Hfmc => Format::Hfmc,
+                ExportFormat::Sfmc => Format::Sfmc,
+                ExportFormat::Fmcpack => Format::Fmcpack,
+                ExportFormat::Fmczip => Format::Fmczip,
             };
             let worlds = world
                 .iter()
                 .map(|w| horizon_launcher::worlds::find(&i.home, w).map(|w| w.folder))
                 .collect::<Result<Vec<_>, _>>()?;
             let linked = match format {
-                Format::Mrpack => export::linkable(&i.home, &export::from_modrinth),
-                Format::Zip => Vec::new(),
+                Format::Mrpack | Format::Fmcpack => {
+                    export::linkable(&i.home, &export::from_modrinth)
+                }
+                _ => Vec::new(),
             };
             let out = match out {
                 Some(out) => out,

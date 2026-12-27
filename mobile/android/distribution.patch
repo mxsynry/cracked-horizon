@@ -1,0 +1,204 @@
+diff --git a/crates/horizon-client/src/android/chooser.rs b/crates/horizon-client/src/android/chooser.rs
+index 7a15812bcc750599ecffa66746e49dcbbe7334aa..a9473beaf3bf36609d1de622e3c6468318959242 100644
+--- a/crates/horizon-client/src/android/chooser.rs
++++ b/crates/horizon-client/src/android/chooser.rs
+@@ -71,7 +71,7 @@ impl Launcher {
+             ),
+             Kind::Vanilla => (
+                 "Vanilla · Java Edition",
+-                "Choose a release to open in Amethyst.",
++                "Open a Java release in the bundled Vanilla companion.",
+                 crate::platform::VANILLA_RELEASES
+                     .lines()
+                     .map(|version| {
+@@ -87,10 +87,10 @@ impl Launcher {
+             ),
+             Kind::VanillaSetup(version) => (
+                 "Set up Vanilla",
+-                "Install the Java companion to select versions.",
++                "Install both APKs from Install-Horizon-Android.zip.",
+                 vec![
+                     (
+-                        "Get the companion APK".into(),
++                        "Get the Android package".into(),
+                         "Open GitHub Actions".into(),
+                         Action::VanillaDownload,
+                         false,
+diff --git a/crates/horizon-client/src/android/launcher_pages.rs b/crates/horizon-client/src/android/launcher_pages.rs
+index 86d9a552edd35cedaacb10ae13c835b7c2a289c5..96a9a349e27c876baeb7e718c961e36274e2c700 100644
+--- a/crates/horizon-client/src/android/launcher_pages.rs
++++ b/crates/horizon-client/src/android/launcher_pages.rs
+@@ -7950,7 +7950,7 @@ impl Launcher {
+             Some(Action::VanillaDownload) => {
+                 self.chooser = None;
+                 if !crate::platform::open_url(
+-                    "https://github.com/mxsynry/cracked-horizon/actions/workflows/vanilla-mobile.yml",
++                    "https://github.com/mxsynry/cracked-horizon/actions/workflows/mobile-build.yml",
+                 ) {
+                     self.catalog.status = "Could not open the Vanilla download page.".into();
+                 }
+diff --git a/crates/horizon-client/src/android/updater.rs b/crates/horizon-client/src/android/updater.rs
+index ca43aab35a810a19cea2ecece36fb34caa1cead7..782df6bb3f3e69c56b2b4d0b4f50b7b4b0acf6a7 100644
+--- a/crates/horizon-client/src/android/updater.rs
++++ b/crates/horizon-client/src/android/updater.rs
+@@ -9,8 +9,11 @@ use std::{
+     time::{SystemTime, UNIX_EPOCH},
+ };
+ 
+-pub const CURRENT_VERSION: &str = "1.0.2";
+-pub const REPO: &str = "GoyDevv/Horizon-Android";
++pub const CURRENT_VERSION: &str = match option_env!("HORIZON_LAUNCHER_VERSION") {
++    Some(version) => version,
++    None => "0.0.0",
++};
++pub const REPO: &str = "mxsynry/cracked-horizon";
+ const MAX_HTTP_ATTEMPTS: u32 = 3;
+ const APK_ZIP_MAGIC: [u8; 4] = [0x50, 0x4B, 0x03, 0x04];
+ 
+@@ -209,7 +212,7 @@ fn extract_retry_after_header(response: &ureq::Response) -> Option<String> {
+ 
+ /// Fetches the latest release from the repository with bounded retries and rate-limit handling.
+ pub fn check_for_update() -> Result<Option<ReleaseInfo>, String> {
+-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
++    let url = format!("https://api.github.com/repos/{REPO}/releases?per_page=15");
+     let mut last_err = String::new();
+     let mut resp_opt = None;
+     for attempt in 0..MAX_HTTP_ATTEMPTS {
+@@ -240,53 +243,39 @@ pub fn check_for_update() -> Result<Option<ReleaseInfo>, String> {
+     }
+     let resp = resp_opt.ok_or(last_err)?;
+ 
+-    let val: Value = serde_json::from_reader(resp.into_reader())
++    let releases: Vec<Value> = serde_json::from_reader(resp.into_reader())
+         .map_err(|e| format!("Invalid release JSON response: {e}"))?;
++    Ok(releases.iter().filter_map(native_release)
++        .filter(|release| is_newer_version(&release.version, CURRENT_VERSION))
++        .max_by_key(|release| parse_version(&release.version)))
++}
+ 
+-    let tag = val["tag_name"].as_str().unwrap_or("").trim().to_owned();
+-    let name = val["name"].as_str().unwrap_or(&tag).trim().to_owned();
+-    let changelog = val["body"]
+-        .as_str()
+-        .unwrap_or("New release with improvements and fixes.")
+-        .trim()
+-        .to_owned();
+-
+-    let remote_ver = tag.trim_start_matches('v').trim_start_matches('V');
+-    if !is_newer_version(remote_ver, CURRENT_VERSION) {
+-        return Ok(None);
++fn native_release(val: &Value) -> Option<ReleaseInfo> {
++    const APK: &str = "Horizon-Mobile-Android-arm64.apk";
++    if val["draft"] != false || val["prerelease"] != false {
++        return None;
+     }
+-
+-    let mut download_url = None;
+-    let mut asset_name = format!("horizon-{tag}.apk");
+-    let mut size_bytes = 0u64;
+-    let mut asset_digest: Option<String> = None;
+-
+-    if let Some(assets) = val["assets"].as_array() {
+-        for asset in assets {
+-            let a_name = asset["name"].as_str().unwrap_or("");
+-            if a_name.ends_with(".apk") {
+-                asset_name = a_name.to_owned();
+-                download_url = asset["browser_download_url"].as_str().map(str::to_owned);
+-                size_bytes = asset["size"].as_u64().unwrap_or(0);
+-                asset_digest = asset["digest"].as_str().map(str::to_owned);
+-                break;
+-            }
+-        }
++    let tag = val["tag_name"].as_str()?;
++    let version = tag.strip_prefix("launcher-v")?;
++    if version.split('.').count() != 3 || !version.split('.').all(|part| part.parse::<u32>().is_ok()) {
++        return None;
+     }
+-
+-    let expected_sha256 =
+-        extract_expected_sha256(asset_digest.as_deref(), &changelog, &asset_name);
+-
+-    Ok(Some(ReleaseInfo {
+-        version: remote_ver.to_owned(),
+-        tag_name: tag,
+-        title: name,
+-        changelog,
+-        download_url,
+-        asset_name,
+-        size_bytes,
+-        expected_sha256,
+-    }))
++    let asset = val["assets"].as_array()?.iter().find(|asset| asset["name"] == APK)?;
++    let url = format!("https://github.com/{REPO}/releases/download/{tag}/{APK}");
++    if asset["browser_download_url"].as_str()? != url {
++        return None;
++    }
++    let checksum = extract_expected_sha256(asset["digest"].as_str(), "", APK)?;
++    Some(ReleaseInfo {
++        version: version.to_owned(),
++        tag_name: tag.to_owned(),
++        title: val["name"].as_str().unwrap_or(tag).to_owned(),
++        changelog: val["body"].as_str().unwrap_or_default().to_owned(),
++        download_url: Some(url),
++        asset_name: APK.to_owned(),
++        size_bytes: asset["size"].as_u64()?,
++        expected_sha256: Some(checksum),
++    })
+ }
+ 
+ /// Initiates an update check on a background worker thread.
+@@ -503,6 +492,29 @@ pub fn trigger_install(apk_path: &Path) {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn update_requires_a_verified_native_mobile_apk() {
++        let name = "Horizon-Mobile-Android-arm64.apk";
++        let mut release = serde_json::json!({
++            "tag_name": "launcher-v1.2.3", "draft": false, "prerelease": false,
++            "assets": [
++                {"name":"Horizon-Vanilla-Android.apk"}, {"name":"Horizon-Starling-Android-arm64.apk"},
++                {"name":name, "size":42, "digest":format!("sha256:{}", "a".repeat(64)),
++                 "browser_download_url":format!("https://github.com/{REPO}/releases/download/launcher-v1.2.3/{name}")}
++            ]
++        });
++        let selected = native_release(&release).unwrap();
++        assert_eq!(selected.asset_name, name);
++        assert_eq!(selected.version, "1.2.3");
++        release["prerelease"] = Value::Bool(true);
++        assert!(native_release(&release).is_none());
++        release["prerelease"] = Value::Bool(false);
++        release["assets"][2]["digest"] = Value::Null;
++        assert!(native_release(&release).is_none());
++        release["assets"].as_array_mut().unwrap().pop();
++        assert!(native_release(&release).is_none());
++    }
++
+     #[test]
+     fn version_parsing_and_comparison() {
+         assert_eq!(parse_version("1.0.0"), (1, 0, 0, 0));
+diff --git a/packaging/android/AndroidManifest.xml b/packaging/android/AndroidManifest.xml
+index 754261737a79bd1679326c2b21f701a7befc43e0..680b0f979bbb5484e5165c2015e5786a49f39db1 100644
+--- a/packaging/android/AndroidManifest.xml
++++ b/packaging/android/AndroidManifest.xml
+@@ -10,6 +10,7 @@
+     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+     <uses-feature android:name="android.software.leanback" android:required="false" />
+     <queries>
++        <package android:name="dev.horizon.vanilla" />
+         <package android:name="org.angelauramc.amethyst.debug" />
+         <package android:name="org.angelauramc.amethyst" />
+     </queries>
+diff --git a/packaging/android/build.gradle b/packaging/android/build.gradle
+index fec3b3184f941da6ac88575705db2baf21b82808..39c04324d152cf7333e2df826cf5cb59dde54887 100644
+--- a/packaging/android/build.gradle
++++ b/packaging/android/build.gradle
+@@ -16,7 +16,7 @@ android {
+         minSdk providers.gradleProperty('minSdk').getOrElse('28').toInteger()
+         targetSdk 35
+         versionCode providers.gradleProperty('devVersionCode').getOrElse('31').toInteger()
+-        versionName '1.0.2' + (providers.gradleProperty('devVersionCode').isPresent() ? '-dev.' + providers.gradleProperty('devBuild').get() : '')
++        versionName providers.environmentVariable('HORIZON_LAUNCHER_VERSION').getOrElse('0.0.0') + (providers.gradleProperty('devVersionCode').isPresent() ? '-dev.' + providers.gradleProperty('devBuild').get() : '')
+         ndk { abiFilters providers.gradleProperty('abi').get() }
+     }
+     signingConfigs {

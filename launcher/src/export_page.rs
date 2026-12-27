@@ -61,8 +61,10 @@ impl Launcher {
             .collect();
         let task = cx.background_executor().spawn(async move {
             let linked = match format {
-                Format::Mrpack => export::linkable(&i.home, &export::from_modrinth),
-                Format::Zip => Vec::new(),
+                Format::Mrpack | Format::Fmcpack => {
+                    export::linkable(&i.home, &export::from_modrinth)
+                }
+                _ => Vec::new(),
             };
             let out = export::free_path(&backend::data_dir().join("exports"), &i.name, format);
             export::export(&i.home, &i.name, format, &worlds, &linked, &out).map(|done| {
@@ -112,8 +114,12 @@ impl Launcher {
         let formats = [
             (Format::Mrpack, "For Modrinth (.mrpack)"),
             (Format::Zip, "Plain zip (.zip)"),
+            (Format::Hfmc, "Horizon (.hfmc)"),
+            (Format::Sfmc, "Sunrise (.sfmc)"),
+            (Format::Fmcpack, "FolaMC (.fmcpack)"),
+            (Format::Fmczip, "FolaMC (.fmczip)"),
         ];
-        let mut pick = div().flex().items_center().gap(px(6.));
+        let mut pick = div().flex().flex_wrap().items_center().gap(px(6.));
         for (format, label) in formats {
             let on = panel.format == format;
             pick = pick.child(
@@ -138,6 +144,9 @@ impl Launcher {
                  are fetched again from there; everything else travels inside the file.",
             ),
             Format::Zip => tr("The instance's folder as it is, in one zip file."),
+            Format::Hfmc | Format::Sfmc => tr("Share settings, packs, native mods and the worlds you select. The recipient needs a compatible engine."),
+            Format::Fmczip => tr("Bundle your files under minecraft/ with FolaMC instance metadata."),
+            Format::Fmcpack => tr("Link unchanged Modrinth packs and include your other files as overrides."),
         };
         let mut worlds = div().flex().flex_col().gap(px(6.));
         if panel.worlds.is_empty() {

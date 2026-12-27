@@ -3824,20 +3824,22 @@ mod tests {
                 &mut archive,
                 flate2::Compression::fast(),
             ));
-            let mut game = b"release game".to_vec();
+            #[cfg(not(windows))]
+            let game = b"release game".to_vec();
             #[cfg(windows)]
-            {
+            let game = {
                 let machine = if cfg!(target_arch = "aarch64") {
                     rust_toolchain::WINDOWS_ARM64_MACHINE
                 } else {
                     rust_toolchain::WINDOWS_X64_MACHINE
                 };
-                game = vec![0; 70];
+                let mut game = [0; 70];
                 game[..2].copy_from_slice(b"MZ");
                 game[0x3c..0x40].copy_from_slice(&64_u32.to_le_bytes());
                 game[64..68].copy_from_slice(b"PE\0\0");
                 game[68..70].copy_from_slice(&machine.to_le_bytes());
-            }
+                game
+            };
             let mut header = tar::Header::new_gnu();
             header.set_size(game.len() as u64);
             header.set_mode(0o755);

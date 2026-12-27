@@ -880,7 +880,7 @@ fn buying_minecraft_upgrades_only_the_same_microsoft_identity() {
     )
     .unwrap();
     assert_eq!(accounts.selected(), Some(&profile));
-    assert_eq!(accounts.accounts, [profile.clone()]);
+    assert_eq!(accounts.accounts.as_slice(), std::slice::from_ref(&profile));
     assert!(store.get(&local.uuid).unwrap().is_none());
     assert!(store.get(&profile.uuid).unwrap().is_some());
 

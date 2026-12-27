@@ -1,0 +1,11 @@
+This project is an independent implementation of a Material 3 Expressive
+launcher for Minecraft.
+
+It contains no source code copied or derived from any Minecraft
+decompilation, or from Mojang/Microsoft assets.
+
+"Minecraft", "Mojang", and "Microsoft" are trademarks of their respective
+owners. This project is not affiliated with or endorsed by any of them.
+
+This program is licensed under the GNU General Public License v3.0 or later
+(GPL-3.0-or-later). See the repository LICENSE file for the full text.

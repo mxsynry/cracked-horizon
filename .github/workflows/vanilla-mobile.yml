@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   android:
-    name: Vanilla Java APK
+    name: Java companion only · Android
     if: inputs.platform == 'both' || inputs.platform == 'android'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -119,13 +119,13 @@ jobs:
           python3 ../distribution/mobile/vanilla/verify_package.py "$apk"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Horizon-Vanilla-Android
+          name: Horizon-Vanilla-Android-Companion-only
           path: source/dist/Horizon-Vanilla-Android*
           if-no-files-found: error
           compression-level: 0
 
   ios:
-    name: Vanilla Java IPA
+    name: Java companion only · iOS
     if: inputs.platform == 'both' || inputs.platform == 'ios'
     runs-on: macos-26
     timeout-minutes: 90
@@ -168,7 +168,7 @@ jobs:
           python3 ../distribution/mobile/vanilla/verify_package.py dist/Horizon-Vanilla-iOS.ipa
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Horizon-Vanilla-iOS
+          name: Horizon-Vanilla-iOS-Companion-only
           path: source/dist/Horizon-Vanilla-iOS*
           if-no-files-found: error
           compression-level: 0

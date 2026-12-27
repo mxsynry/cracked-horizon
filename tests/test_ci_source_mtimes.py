@@ -162,7 +162,10 @@ class BlacksmithBuildFolderTests(unittest.TestCase):
         for name, job in jobs.items():
             steps = job.get("steps", [])
             builds = [i for i, step in enumerate(steps) if BUILDS.search(step.get("run", ""))]
-            if not builds or "blacksmith-" not in str(job.get("runs-on")):
+            # A job can select the disk at runtime on a mixed hosted runner pool.
+            uses_disk = any(step.get("uses", "").startswith("useblacksmith/stickydisk@")
+                            for step in steps)
+            if not builds or not (uses_disk or "blacksmith-" in str(job.get("runs-on"))):
                 continue
             with self.subTest(job=name):
                 mount = next(i for i, step in enumerate(steps)

@@ -4,7 +4,7 @@
 
 ## Build just the mobile apps
 
-Open [Horizon mobile build](https://github.com/mxsynry/cracked-horizon/actions/workflows/mobile-build.yml), select **Run workflow** on `main`, and choose `both`, `android`, `ios` or `starling`. Android includes Starling. Choose `starling` to build only that APK. Leave **Also build the Vanilla Java companions** checked for the complete set. Each successful job uploads a separate artifact. This workflow runs independently of the desktop jobs and leaves releases unchanged.
+Open [Horizon mobile build](https://github.com/mxsynry/cracked-horizon/actions/workflows/mobile-build.yml), select **Run workflow** on `main`, and choose `both`, `android`, `ios` or `starling`. Android includes Starling. Choose `starling` to build only that APK. Leave **Also build the Vanilla Java companions** checked for the complete set. With companions enabled, download **Install-Horizon-iOS.zip** or **Install-Horizon-Android.zip** from the run summary. Each ZIP contains the two apps, both build information archives and checksums. The individual app artifacts remain available for updates. An artifact marked **Companion-only** contains just the Java app. This workflow runs independently of the desktop jobs and leaves releases unchanged.
 
 | Device | Native launcher | Optional Java companion |
 | --- | --- | --- |
@@ -12,13 +12,21 @@ Open [Horizon mobile build](https://github.com/mxsynry/cracked-horizon/actions/w
 | Android ARM64, Starling | `Horizon-Starling-Android-arm64.apk` | — |
 | iPhone or iPad | `Horizon-Mobile-iOS-unsigned.ipa` | `Horizon-Vanilla-iOS.ipa` |
 
-Download and unzip the artifacts for your device. Install the two apps side by side. Sign both IPAs for the device and keep the companion’s URL scheme. Use the same signing identity for future updates to retain app data. Back up worlds before uninstalling any app.
+Extract the ZIP. Install **Horizon Mobile** first. Add the Vanilla app if you want Java Edition. Sign both IPAs for the device and keep the companion’s URL scheme. Use the same signing identity for future updates to retain app data. Back up worlds before uninstalling any app.
 
 Set the repository variable `HORIZON_MSA_CLIENT_ID` to configure Microsoft sign-in for the iOS launcher. The IPA builds with sign-in unconfigured when the variable is empty.
 
+## Start without a Microsoft account
+
+- On iOS, open Horizon Mobile, tap the profile in the upper right of **Play**, enter a player name and tap **Use offline**. Switch between saved names by tapping one. Swipe to remove a name. Worlds stay in the game folder. The regular and clean profiles keep separate lists of names. Use **Import prepared Horizon ZIP** on Play for compatible prepared game files.
+- On Android, choose **Offline Profile** in the account picker and save a player name.
+- In the Vanilla app, choose **Add offline player** on iOS or **Offline player** on Android. Use 3–16 letters, digits or underscores. Offline play needs the selected Java version, libraries, assets and a compatible runtime installed. A new installation can still require a connection and an account with access to the game.
+
+The install ZIP contains the apps. A prepared game ZIP contains data for the native engine. Keep these files separate.
+
 ## Choose a mode
 
-Open **Play → Vanilla**. The menu is accessible before the native game files are installed.
+In Horizon Mobile, open **Play → Game mode** on iOS or **Play → Vanilla** on Android. The menu is available before the native game files are installed.
 
 - **Horizon** opens the normal native profile. **Clean Horizon** uses its own options and worlds under `clean-horizon`, skips installed mods and starts without external shader or resource packs. Native profiles share the base game files. Keep the normal profile for modded worlds. Android restarts when switching. On iOS close the app from the app switcher and reopen it after selecting a different profile. To cancel a pending switch, select the current profile again.
 - **Vanilla Java** shows a list of official releases. Selecting one opens the companion and selects a matching unmodded profile. Check the selected version and tap **Play** there. The first run may need a network connection, game files, an account and a compatible Java runtime. On iOS the Java runtime also needs JIT support. Compatibility depends on the phone, renderer and version. The release picker records the last selection.
@@ -28,7 +36,7 @@ Open **Play → Vanilla**. The menu is accessible before the native game files a
 
 [Vanilla Java companions](https://github.com/mxsynry/cracked-horizon/actions/workflows/vanilla-mobile.yml) runs as part of the launcher build and accepts manual builds. GitHub requires sign-in to download Actions artifacts.
 
-Both companions use the AngelAuraMC source revisions referenced by [Amethyst Offline](https://github.com/DumDum192/Amethyst-Offline/tree/d915ec3d59c4937b0a0407ca1c31d420697a7012). The iOS build includes its Mach header and linker fixes. The upstream Amethyst account and installation flows are preserved.
+Both companions use the AngelAuraMC source revisions referenced by [Amethyst Offline](https://github.com/DumDum192/Amethyst-Offline/tree/d915ec3d59c4937b0a0407ca1c31d420697a7012). The iOS build includes its Mach header and linker fixes. The companions add local profile selection and a return link to Horizon Mobile. Microsoft sign-in remains available for account services.
 
 | Source | License | Build |
 | --- | --- | --- |
@@ -36,6 +44,21 @@ Both companions use the AngelAuraMC source revisions referenced by [Amethyst Off
 | [Amethyst iOS](https://github.com/AngelAuraMC/Amethyst-iOS/tree/f98c4133c72d39e06ceac42b57cc4477c52105fc) | GPLv3 | macOS 26, Xcode, Java 8, GNU Make and ldid |
 
 The receiving apps accept only `horizonvanilla://play/<release>` entries from [the shared list](../mobile/vanilla/releases.txt). Each profile uses `horizon-vanilla-<release>` inside Amethyst. The picker never executes a command or starts a game from an incoming URL. To update the catalog, check each ID against [Mojang’s release manifest](https://piston-meta.mojang.com/mc/game/version_manifest_v2.json) and rebuild the launcher and companion together. The companion APK includes a Java 8 runtime built from [OpenJDK releases](https://github.com/AngelAuraMC/angelauramc-openjdk-build/releases/tag/download_jre8). The IPA includes Amethyst’s Java runtimes.
+
+## How mobile compares with desktop
+
+| Feature | Desktop | Horizon Mobile for iOS | Horizon Mobile for Android |
+| --- | --- | --- | --- |
+| Native game | Managed builds and instances | Horizon and Clean Horizon | Horizon and Clean Horizon |
+| Vanilla Java | Built-in instance and Java manager | Release picker opens the iOS companion | Release picker opens the Android companion with local mod and modpack tools |
+| Local accounts | Saved players and shared looks | Saved players per native profile and optional Minecraft portraits | Offline profile picker and mobile wardrobe |
+| Worlds and servers | Local worlds, saved servers, local friends and HorizonX hosting | Library with worlds, servers and screenshots | Native game menus and direct server selection |
+| Add-ons | Desktop mod, pack and shader tools | Add-ons and Modrinth search | Android mod, resource pack and shader catalogs |
+| Input | Keyboard, mouse and controller | Touch layout, haptics and gyroscope | Touch layouts and motion sensor fallbacks |
+
+HorizonX hosting, desktop local friends and the full desktop cosmetics catalog are desktop features. Mobile apps have separate data folders. Switching between the native and Java apps does not transfer accounts, skins, mods or saves.
+
+On iOS, **Show public Minecraft heads** looks up visible player names with Mojang. Enable it if you want public portraits in the launcher. It leaves the in-game skin unchanged. The frame rate, haptics and sprint settings apply to native play.
 
 ## Controls and compatibility
 
@@ -71,4 +94,4 @@ Android release APKs use the development package ID. Set `ANDROID_DEV_KEYSTORE_B
 
 ## HorizonsX server engine
 
-All five desktop packages include HorizonsX 0.3.5 for Minecraft 26.3. Windows x64 and Linux x64 use the pinned, checksum-verified binaries. Both Macs and Windows ARM64 compile the engine from the pinned source and embed its digest in the launcher. Packaging checks the architecture and startup API. The Horizon supervisor manages server settings and backups. Mobile packages omit the dedicated engine. [HorizonsX engine source](https://github.com/SaphirePay/HorizonX/tree/d901cc9e0fecb118641b9ea5b5c6136b92c7e9e6/horizonsx)
+All five desktop packages include HorizonsX 0.3.10 for Minecraft 26.3. Windows x64 and Linux x64 use the pinned, checksum-verified binaries. Both Macs and Windows ARM64 compile the engine from the pinned source and embed its digest in the launcher. Packaging checks the architecture and startup API. The Horizon supervisor manages server settings and backups. Mobile packages omit the dedicated engine. [HorizonsX engine source](https://github.com/SaphirePay/HorizonX/tree/06c32e480571f14bd74f94ed6166b79370a595a1/horizonsx)

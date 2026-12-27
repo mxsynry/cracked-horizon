@@ -2092,5 +2092,16 @@
   "Find on Laby.net": "在 Laby.net 上查找",
   "All local styles are available. Hover to preview, then choose an item to wear on this device.": "本地样式均可使用。悬停以预览，选择饰品后即可在本机穿戴。",
   "Draw your local outfit on this device.": "在此设备上显示本地装扮。",
-  "Wait for the game to finish starting or installing": "请等待游戏启动或安装完成"
+  "Wait for the game to finish starting or installing": "请等待游戏启动或安装完成",
+  "Bundle your files under minecraft/ with FolaMC instance metadata.": "将文件打包到 minecraft/ 文件夹，并附上 FolaMC 实例元数据。",
+  "Exported {file}": "已导出 {file}",
+  "Exporting server": "正在导出服务器",
+  "FolaMC (.fmcpack)": "FolaMC (.fmcpack)",
+  "FolaMC (.fmczip)": "FolaMC (.fmczip)",
+  "Horizon (.hfmc)": "Horizon (.hfmc)",
+  "Link unchanged Modrinth packs and include your other files as overrides.": "链接未更改的 Modrinth 包，并将其他文件作为覆盖文件加入。",
+  "Server data restored to {folder}. Review the files before using them.": "服务器数据已还原至 {folder}。请在使用前检查文件。",
+  "Share settings, packs, native mods and the worlds you select. The recipient needs a compatible engine.": "分享设置、资源包、原生模组和所选世界。接收者需要兼容的引擎。",
+  "Stop the server to export its world, mods and portable settings.": "停止服务器后可导出世界、模组和可移植的设置。",
+  "Sunrise (.sfmc)": "Sunrise (.sfmc)"
 }

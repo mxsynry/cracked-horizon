@@ -11,6 +11,9 @@
 //! In a `.mrpack`, a resource pack the browser installed from Modrinth, still the same file, is
 //! listed by its download (`files`, with its SHA-1 and SHA-512) instead of being copied; the
 //! rest goes under `overrides/`, which a launcher copies into the game folder.
+#[path = "export/portable.rs"]
+pub mod portable;
+
 use crate::browser::installed::{Entry, Installed};
 use crate::browser::{FileRef, Kind, SourceId, GAME};
 use horizon_platform::world::nbt::{self, Limits, Tag};
@@ -45,6 +48,10 @@ const INDEX: &str = "modrinth.index.json";
 pub enum Format {
     Mrpack,
     Zip,
+    Hfmc,
+    Sfmc,
+    Fmcpack,
+    Fmczip,
 }
 
 impl Format {
@@ -52,6 +59,10 @@ impl Format {
         match self {
             Format::Mrpack => "mrpack",
             Format::Zip => "zip",
+            Format::Hfmc => "hfmc",
+            Format::Sfmc => "sfmc",
+            Format::Fmcpack => "fmcpack",
+            Format::Fmczip => "fmczip",
         }
     }
 }
@@ -88,7 +99,7 @@ pub fn export(
 ) -> Result<Exported, String> {
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     for f in FILES {
-        if home.join(f).is_file() {
+        if home.join(f).is_file() && !home.join(f).is_symlink() {
             files.push((f.to_string(), home.join(f)));
         }
     }
@@ -97,14 +108,19 @@ pub fn export(
     }
     for world in worlds {
         let dir = home.join("saves").join(world);
-        if world.contains(['/', '\\']) || !dir.join("level.dat").is_file() {
+        if !portable::component(world)
+            || home.join("saves").is_symlink()
+            || dir.is_symlink()
+            || dir.join("level.dat").is_symlink()
+            || !dir.join("level.dat").is_file()
+        {
             return Err(format!("{name} has no world {world}."));
         }
         walk(home, &dir, &PER_PLAYER, &mut files);
     }
     let linked: Vec<&Linked> = match format {
-        Format::Mrpack => linked.iter().collect(),
-        Format::Zip => Vec::new(),
+        Format::Mrpack | Format::Fmcpack => linked.iter().collect(),
+        _ => Vec::new(),
     };
     files.retain(|(rel, _)| !linked.iter().any(|l| l.path == *rel));
     if files.is_empty() && linked.is_empty() {
@@ -112,16 +128,8 @@ pub fn export(
             "{name} has nothing to share yet: no settings, packs, mods or worlds."
         ));
     }
-    if let Some(dir) = out.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    let part = out.with_extension("part");
-    let written = write(&part, name, format, &files, &linked);
-    let done = written.and_then(|()| fs::rename(&part, out).map_err(|e| e.to_string()));
-    if let Err(e) = done {
-        let _ = fs::remove_file(&part);
-        return Err(format!("Could not export {name}: {e}"));
-    }
+    portable::publish(out, |file| write(file, name, format, &files, &linked))
+        .map_err(|e| format!("Could not export {name}: {e}"))?;
     Ok(Exported {
         path: out.to_path_buf(),
         copied: files.len(),
@@ -131,22 +139,26 @@ pub fn export(
 }
 
 fn write(
-    path: &Path,
+    file: &mut fs::File,
     name: &str,
     format: Format,
     files: &[(String, PathBuf)],
     linked: &[&Linked],
 ) -> Result<(), String> {
-    let mut zip = zip::ZipWriter::new(fs::File::create(path).map_err(|e| e.to_string())?);
+    let mut zip = zip::ZipWriter::new(file);
+    if !matches!(format, Format::Mrpack | Format::Zip) {
+        portable::marker(&mut zip, name, format, "client")?;
+    }
     let options = zip::write::SimpleFileOptions::default();
     let prefix = match format {
-        Format::Mrpack => {
+        Format::Mrpack | Format::Fmcpack => {
             zip.start_file(INDEX, options).map_err(|e| e.to_string())?;
             let index = serde_json::to_vec_pretty(&index(name, linked)).unwrap();
             zip.write_all(&index).map_err(|e| e.to_string())?;
             "overrides/"
         }
         Format::Zip => "",
+        Format::Hfmc | Format::Sfmc | Format::Fmczip => "minecraft/",
     };
     for (rel, file) in files {
         let bytes = match rel.as_str() {
@@ -193,6 +205,9 @@ fn index(name: &str, linked: &[&Linked]) -> serde_json::Value {
 /// Every file under `dir`, relative to `home` with `/`, leaving out the names in `skip` at
 /// `dir`'s top and dot files.
 fn walk(home: &Path, dir: &Path, skip: &[&str], out: &mut Vec<(String, PathBuf)>) {
+    if dir.is_symlink() {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -204,9 +219,15 @@ fn walk(home: &Path, dir: &Path, skip: &[&str], out: &mut Vec<(String, PathBuf)>
             continue;
         }
         let path = e.path();
+        if path.is_symlink() || !portable::component(&name) {
+            continue;
+        }
         if path.is_dir() {
             walk(home, &path, &[], out);
-        } else if let Ok(rel) = path.strip_prefix(home) {
+        } else if path.is_file() {
+            let Ok(rel) = path.strip_prefix(home) else {
+                continue;
+            };
             out.push((rel.to_string_lossy().replace('\\', "/"), path));
         }
     }

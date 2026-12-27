@@ -1,0 +1,964 @@
+diff --git a/packaging/ios/GameInfo.plist b/packaging/ios/GameInfo.plist
+index 51479b6d953506a575f8acb6da77f6c9abe5af4d..0c3b5a71ffe3fc751185c2556e25342b2667f5dc 100644
+--- a/packaging/ios/GameInfo.plist
++++ b/packaging/ios/GameInfo.plist
+@@ -21,6 +21,15 @@
+ 	<true/>
+ 	<key>CFBundleDevelopmentRegion</key>
+ 	<string>en</string>
++	<key>CFBundleURLTypes</key>
++	<array>
++		<dict>
++			<key>CFBundleURLName</key>
++			<string>dev.horizon.game.home</string>
++			<key>CFBundleURLSchemes</key>
++			<array><string>horizonoffline</string></array>
++		</dict>
++	</array>
+ 	<key>CFBundleDisplayName</key>
+ 	<string>Horizon</string>
+ 	<key>CFBundleExecutable</key>
+diff --git a/packaging/ios/Launcher/Design/UpdateBanner.swift b/packaging/ios/Launcher/Design/UpdateBanner.swift
+index 7f879f6d0e9f2c5bc4a80c719381fbbd3372ca27..2882730b1a55004a6601d16f91ee3e264fd60fde 100644
+--- a/packaging/ios/Launcher/Design/UpdateBanner.swift
++++ b/packaging/ios/Launcher/Design/UpdateBanner.swift
+@@ -81,7 +81,7 @@ struct UpdateBanner: View {
+             if !Task.isCancelled { dismiss() }
+         }
+         .accessibilityElement(children: .contain)
+-        .accessibilityLabel("Update available: Horizon \(release.version), build \(release.build)")
++        .accessibilityLabel("Update available: Horizon \(release.version)")
+         .accessibilityAction(named: "Close", dismiss)
+     }
+ }
+diff --git a/packaging/ios/Launcher/GameLink.swift b/packaging/ios/Launcher/GameLink.swift
+index ea4f1fc3b750f593e21e26857f2aeb41476eb08f..5411fcc98fd34593a0facf27edd3b34bb7be5dd6 100644
+--- a/packaging/ios/Launcher/GameLink.swift
++++ b/packaging/ios/Launcher/GameLink.swift
+@@ -638,19 +638,29 @@ final class GameLink: ObservableObject {
+ 
+ /// The taps a launch is felt by.
+ enum Haptics {
++    private static var enabled: Bool {
++        guard let data = UserDefaults.standard.data(forKey: "launchSettings"),
++              let settings = try? JSONDecoder().decode(LaunchSettings.self, from: data) else { return true }
++        return settings.hapticsEnabled
++    }
++
+     static func launch() {
++        guard enabled else { return }
+         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+     }
+ 
+     static func tap() {
++        guard enabled else { return }
+         UISelectionFeedbackGenerator().selectionChanged()
+     }
+ 
+     static func failed() {
++        guard enabled else { return }
+         UINotificationFeedbackGenerator().notificationOccurred(.error)
+     }
+ 
+     static func done() {
++        guard enabled else { return }
+         UINotificationFeedbackGenerator().notificationOccurred(.success)
+     }
+ }
+diff --git a/packaging/ios/Launcher/Model/AccountStore.swift b/packaging/ios/Launcher/Model/AccountStore.swift
+index a7f3c69c1607d4b5f35d539b3ceff97dc8ce4f2e..8541d8ac72ec6b2a949f90c35808d57ff2d84cf3 100644
+--- a/packaging/ios/Launcher/Model/AccountStore.swift
++++ b/packaging/ios/Launcher/Model/AccountStore.swift
+@@ -36,7 +36,28 @@ final class AccountStore: ObservableObject {
+         didSet { UserDefaults.standard.set(selectedID, forKey: "selectedAccount") }
+     }
+ 
+-    var selected: Account? { accounts.first { $0.id == selectedID } ?? accounts.first }
++    @Published private(set) var offline = OfflineProfiles(folder: GameFolder.profile)
++    private static let localID = "offline"
++    var selected: Account? {
++        if selectedID == Self.localID { return nil }
++        return accounts.first { $0.id == selectedID } ?? accounts.first
++    }
++    var displayName: String { selected?.name ?? offline.active ?? "Offline player" }
++
++    func useOffline(_ name: String) throws {
++        try offline.select(name)
++        selectedID = Self.localID
++    }
++
++    func removeOffline(_ name: String) throws {
++        try offline.remove(name)
++    }
++
++    func prepareOfflineName() throws {
++        if offline.active == nil {
++            try offline.select(offline.names.first ?? "Player" + String(Int.random(in: 10000...99999)))
++        }
++    }
+ 
+     init() {
+         accounts = Self.loadAccounts()
+@@ -61,6 +82,7 @@ final class AccountStore: ObservableObject {
+                 }
+                 signIn = .finishing("Loading your profile")
+                 let profile = try await auth.profile(mc.accessToken)
++                try Task.checkCancellation()
+ 
+                 try Keychain.save(AccountTokens(refreshToken: ms.refreshToken, minecraftToken: mc.accessToken,
+                                                  expires: mc.expires), for: profile.id)
+diff --git a/packaging/ios/Launcher/Model/LauncherStore.swift b/packaging/ios/Launcher/Model/LauncherStore.swift
+index 51a52a150eb451e200cc8de76bea1bf6e2263a14..3f303b69440b9ff46694e853b020c2ef148a99d4 100644
+--- a/packaging/ios/Launcher/Model/LauncherStore.swift
++++ b/packaging/ios/Launcher/Model/LauncherStore.swift
+@@ -75,8 +75,22 @@ final class LauncherStore: ObservableObject {
+         }
+     }
+ 
++    func importPreparedFiles(_ url: URL) async {
++        guard installTask == nil, install?.isActive != true, !isLaunching else { return }
++        let importer = GameFilesDownload()
++        install = .verifying
++        await importer.importPreparedFile(url)
++        switch importer.state {
++        case .done:
++            install = nil
++            await load()
++        case let .failed(reason): install = .failed(reason)
++        default: install = nil
++        }
++    }
++
+     func installGame() {
+-        guard let game, installTask == nil else { return }
++        guard let game, installTask == nil, install?.isActive != true else { return }
+         install = .downloading(done: 0, total: game.downloadSize)
+         installTask = Task {
+             do {
+diff --git a/packaging/ios/Launcher/Model/MicrosoftAuth.swift b/packaging/ios/Launcher/Model/MicrosoftAuth.swift
+index 7c9e2c58d5a236e84bb11138051ff628ecce8217..641bc402622f9228e52d72e2b0449ce3ae5a591e 100644
+--- a/packaging/ios/Launcher/Model/MicrosoftAuth.swift
++++ b/packaging/ios/Launcher/Model/MicrosoftAuth.swift
+@@ -4,8 +4,8 @@ import Foundation
+ /// `horizon-client/src/msa.rs` (horizon-ios docs/microsoft-account.md).
+ /// Tokens are never logged or put in error messages.
+ struct MicrosoftAuth: Sendable {
+-    /// Horizon iOS's own Azure app (the one msa.rs uses). Never another launcher's.
+-    static let clientID = "c36a9fb6-4f2a-41ff-90bd-ae7cc92031eb"
++    static let clientID = (Bundle.main.object(forInfoDictionaryKey: "HorizonMSAClientID") as? String)?
++        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+     private static let scope = "XboxLive.signin offline_access"
+     private static let deviceCodeURL = URL(string: "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode")!
+     private static let tokenURL = URL(string: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token")!
+@@ -39,7 +39,10 @@ struct MicrosoftAuth: Sendable {
+     // MARK: Microsoft (OAuth device code)
+ 
+     func startDeviceCode() async throws -> DeviceCode {
+-        try await postForm(Self.deviceCodeURL, ["client_id": Self.clientID, "scope": Self.scope])
++        guard !Self.clientID.isEmpty else {
++            throw AuthError("Microsoft sign-in isn't configured for this build. Select an offline profile to play locally.")
++        }
++        return try await postForm(Self.deviceCodeURL, ["client_id": Self.clientID, "scope": Self.scope])
+     }
+ 
+     /// Polls until the player finishes on microsoft.com/link, or the code expires.
+diff --git a/packaging/ios/Launcher/Model/OfflineProfiles.swift b/packaging/ios/Launcher/Model/OfflineProfiles.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..76798561fccbfd22149e7b7a4790dacdd9d6cd01
+--- /dev/null
++++ b/packaging/ios/Launcher/Model/OfflineProfiles.swift
+@@ -0,0 +1,55 @@
++import Foundation
++
++/// Keep the offline identity in the active game's folder. Only the name is sent to the engine.
++struct OfflineProfiles {
++    let folder: URL
++    let defaults: UserDefaults
++    private(set) var names: [String] = []
++    private(set) var active: String?
++    private var nameFile: URL { folder.appendingPathComponent("horizon-player.txt") }
++    private var key: String { "offlineProfiles." + folder.lastPathComponent }
++
++    init(folder: URL, defaults: UserDefaults = .standard) {
++        self.folder = folder
++        self.defaults = defaults
++        for name in defaults.stringArray(forKey: key) ?? [] where Self.valid(name) && !names.contains(name) {
++            names.append(name)
++        }
++        if let text = try? String(contentsOf: nameFile, encoding: .utf8),
++           let line = text.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("name:") }) {
++            let name = String(line.dropFirst(5))
++            if Self.valid(name) {
++                active = name
++                if !names.contains(name) { names.insert(name, at: 0) }
++            }
++        }
++    }
++
++    static func valid(_ name: String) -> Bool {
++        (1...16).contains(name.utf8.count) && name.utf8.allSatisfy { $0 > 32 && $0 < 127 }
++    }
++
++    mutating func select(_ name: String) throws {
++        guard Self.valid(name) else { throw CocoaError(.fileWriteInvalidFileName) }
++        try "name:\(name)\n".write(to: nameFile, atomically: true, encoding: .utf8)
++        active = name
++        if !names.contains(name) { names.append(name) }
++        defaults.set(names, forKey: key)
++    }
++
++    mutating func remove(_ name: String) throws {
++        guard names.contains(name) else { return }
++        if active == name {
++            if let next = names.first(where: { $0 != name }) {
++                try select(next)
++            } else {
++                if FileManager.default.fileExists(atPath: nameFile.path) {
++                    try FileManager.default.removeItem(at: nameFile)
++                }
++                active = nil
++            }
++        }
++        names.removeAll { $0 == name }
++        defaults.set(names, forKey: key)
++    }
++}
+diff --git a/packaging/ios/Launcher/Model/RealLauncherService.swift b/packaging/ios/Launcher/Model/RealLauncherService.swift
+index 7457bf063f4b6032e16626a228acd4e149a7eec4..afae5f6562f24b223f3a3f6de985b215f577e38b 100644
+--- a/packaging/ios/Launcher/Model/RealLauncherService.swift
++++ b/packaging/ios/Launcher/Model/RealLauncherService.swift
+@@ -6,7 +6,7 @@ import Foundation
+ final class RealLauncherService: LauncherService {
+     @MainActor static let shared = RealLauncherService()
+ 
+-    private let game = GameLink()
++    let game = GameLink()
+     private var installer: AssetInstaller?
+ 
+     private init() {
+@@ -37,7 +37,7 @@ final class RealLauncherService: LauncherService {
+         await game.refresh()
+         return GameVersion(id: game.version,
+                            downloadSize: Self.installedBytes() ?? Respring.estimatedBytes,
+-                           installed: AssetInstaller.isInstalled())
++                           installed: !game.needsGameFiles && (game.hasGameFiles || AssetInstaller.isInstalled()))
+     }
+ 
+     func install(_ version: GameVersion) -> AsyncThrowingStream<InstallEvent, Error> {
+@@ -65,8 +65,6 @@ final class RealLauncherService: LauncherService {
+     }
+ 
+     func launch(_ version: GameVersion, settings: LaunchSettings) async throws {
+-        // The engine keeps its own options file; the launcher only speaks for the ones it shows.
+-        _ = await Bridge.send("options-set maxFps \(settings.frameRate)")
+         await game.play()
+         if let problem = game.problem {
+             game.problem = nil
+diff --git a/packaging/ios/Launcher/Model/UpdateChecker.swift b/packaging/ios/Launcher/Model/UpdateChecker.swift
+index afd4b4d3fc1cec65f45addeff944f23f874206c9..5b8744e8da5d1e0e1a830b57fe1633c04add7748 100644
+--- a/packaging/ios/Launcher/Model/UpdateChecker.swift
++++ b/packaging/ios/Launcher/Model/UpdateChecker.swift
+@@ -1,28 +1,25 @@
+ import Foundation
+ import Combine
+ 
+-/// A published build of the iOS app, read from a GitHub release named like
+-/// "Horizon iOS 0.1.66 — build 113".
++/// A launcher release that contains the native iOS build.
+ struct AppRelease: Equatable, Identifiable, Sendable {
+     let version: String
+-    let build: String
+     let url: URL
+     var notes: String = ""
+     var published: Date?
+ 
+-    /// 0.1.66 build 109.1 → [0, 1, 66, 109, 1]: compared element by element.
+-    var key: [Int] { Self.key(version, build) }
+-    var id: String { "\(version)+\(build)" }
++    var key: [Int] { Self.key(version) }
++    var id: String { version }
+ 
+-    static func key(_ version: String, _ build: String) -> [Int] {
+-        let v = version.split(separator: ".").map { Int($0) ?? 0 }
+-        let padded = v + Array(repeating: 0, count: max(0, 3 - v.count))
+-        return padded + build.split(separator: ".").map { Int($0) ?? 0 }
++    static func key(_ version: String) -> [Int] {
++        version.split(separator: ".").map { Int($0) ?? 0 }
+     }
+ }
+ 
+ private struct GitHubRelease: Decodable {
+-    let name: String?
++    struct Asset: Decodable { let name: String }
++    let assets: [Asset]
++    let tagName: String
+     let htmlUrl: URL
+     let body: String?
+     let publishedAt: Date?
+@@ -32,10 +29,7 @@ private struct GitHubRelease: Decodable {
+ 
+ @MainActor
+ final class UpdateChecker: ObservableObject {
+-    private static let releasesURL = URL(string: "https://api.github.com/repos/heyskylo/horizon-ios/releases?per_page=15")!
+-    private static let pattern = try! NSRegularExpression(pattern: #"(\d+(?:\.\d+)+)\D+build\s*(\d+(?:\.\d+)?)"#,
+-                                                         options: .caseInsensitive)
+-
++    private static let releasesURL = URL(string: "https://api.github.com/repos/mxsynry/cracked-horizon/releases?per_page=15")!
+     /// Set when GitHub has a newer build than this one.
+     @Published private(set) var available: AppRelease?
+     /// Every published build, newest first. Feeds the release notes screen.
+@@ -44,9 +38,9 @@ final class UpdateChecker: ObservableObject {
+     private var lastCheck: Date?
+ 
+     /// Whether this release is the build that's running.
+-    func isCurrent(_ r: AppRelease) -> Bool { r.key == AppRelease.key(current.version, current.build) }
++    func isCurrent(_ r: AppRelease) -> Bool { r.version == currentVersion }
+     /// Whether this release is newer than the running build.
+-    func isNewer(_ r: AppRelease) -> Bool { AppRelease.key(current.version, current.build).lexicographicallyPrecedes(r.key) }
++    func isNewer(_ r: AppRelease) -> Bool { AppRelease.key(currentVersion).lexicographicallyPrecedes(r.key) }
+ 
+     /// For the release notes screen: fetch now even if checked within the hour.
+     func reload() async {
+@@ -54,10 +48,8 @@ final class UpdateChecker: ObservableObject {
+         await check()
+     }
+ 
+-    var current: (version: String, build: String) {
+-        let info = Bundle.main.infoDictionary
+-        return (info?["CFBundleShortVersionString"] as? String ?? "0",
+-                info?["CFBundleVersion"] as? String ?? "0")
++    var currentVersion: String {
++        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
+     }
+ 
+     /// Runs at launch and when the app comes back to the front, at most once an hour.
+@@ -84,9 +76,7 @@ final class UpdateChecker: ObservableObject {
+             .sorted { $1.key.lexicographicallyPrecedes($0.key) }
+         let newest = self.releases.first
+ 
+-        let (version, build) = current
+-        guard let newest,
+-              AppRelease.key(version, build).lexicographicallyPrecedes(newest.key) else {
++        guard let newest, isNewer(newest) else {
+             available = nil
+             return
+         }
+@@ -99,10 +89,11 @@ final class UpdateChecker: ObservableObject {
+     }
+ 
+     private static func parse(_ r: GitHubRelease) -> AppRelease? {
+-        guard let name = r.name,
+-              let m = pattern.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)),
+-              let v = Range(m.range(at: 1), in: name), let b = Range(m.range(at: 2), in: name) else { return nil }
+-        return AppRelease(version: String(name[v]), build: String(name[b]), url: r.htmlUrl,
++        guard r.tagName.hasPrefix("launcher-v"),
++              r.assets.contains(where: { $0.name == "Horizon-Mobile-iOS-unsigned.ipa" }) else { return nil }
++        let version = String(r.tagName.dropFirst("launcher-v".count))
++        guard version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil else { return nil }
++        return AppRelease(version: version, url: r.htmlUrl,
+                           notes: r.body ?? "", published: r.publishedAt)
+     }
+ }
+diff --git a/packaging/ios/Launcher/PlayerName.swift b/packaging/ios/Launcher/PlayerName.swift
+index 71ea83ea2ee8b356b38783955b2de4c4e3f15896..7aeb308d626d9c9ee5e3be12943e1d6a2466dd05 100644
+--- a/packaging/ios/Launcher/PlayerName.swift
++++ b/packaging/ios/Launcher/PlayerName.swift
+@@ -1,6 +1,6 @@
+ import Foundation
+ 
+-/// The offline player name, kept where the game keeps it: `name:<name>` in `Documents/horizon-player.txt`
++/// The offline player name, kept where the game keeps it: `name:<name>` in the active profile
+ /// (crates/horizon-client/src/offline_name.rs). The game reads the file whenever it joins a world or a
+ /// server, so a name saved here is the one it plays with from the next join on.
+ final class PlayerName: ObservableObject {
+@@ -35,8 +35,7 @@ final class PlayerName: ObservableObject {
+     }
+ 
+     private static var file: URL? {
+-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+-            .appendingPathComponent("horizon-player.txt")
++        GameFolder.profile.appendingPathComponent("horizon-player.txt")
+     }
+ 
+     private static func load() -> String? {
+diff --git a/packaging/ios/Launcher/Root.swift b/packaging/ios/Launcher/Root.swift
+index 3da47b6def28cebbe2c1226c4cc3582f142d98d1..80750b3e71f3cffd22c907cf9ac5250c662ec1f2 100644
+--- a/packaging/ios/Launcher/Root.swift
++++ b/packaging/ios/Launcher/Root.swift
+@@ -1,6 +1,6 @@
+ import SwiftUI
+ 
+-/// The launcher's own window: Play, Add-ons, Search and Settings over the game.
++/// The launcher's own window: Play, Library, Add-ons, Settings and Search over the game.
+ /// `horizon_launcher_present` (Present.swift) puts this in a hosting controller once the engine's
+ /// window is up; Play and a failed start are the two ways back to the game under it.
+ struct LauncherRoot: View {
+@@ -16,9 +16,13 @@ struct LauncherRoot: View {
+             .environmentObject(addons)
+             .environmentObject(updates)
+             .environmentObject(accounts)
++            .environmentObject(RealLauncherService.shared.game)
+             .tint(.ember)
+             .task { await store.load() }
+-            .task { handOverAccounts() }
++            .task {
++                handOverAccounts()
++                await RealLauncherService.shared.game.watch()
++            }
+             .onChange(of: scenePhase) { phase in
+                 if phase == .active { Task { await updates.check() } }
+             }
+@@ -28,14 +32,25 @@ struct LauncherRoot: View {
+     /// `prepareSession`): a signed-in account, or explicitly offline.
+     private func handOverAccounts() {
+         RealLauncherService.shared.prepareSession = {
++            let settings = store.settings
++            _ = await Bridge.send("options-set maxFps \(settings.frameRate)")
++            _ = await Bridge.send("options-set toggleSprint \(settings.toggleSprint)")
+             guard let account = accounts.selected else {
++                try accounts.prepareOfflineName()
+                 let answer = await Bridge.send("launcher-session off")
+                 guard answer.acknowledged, answer.error == nil else {
+                     throw LauncherError(message: answer.error ?? "The game could not accept offline play. Try Play again.")
+                 }
+                 return
+             }
+-            let token = try await accounts.minecraftToken(for: account)
++            let token: String
++            do {
++                token = try await accounts.minecraftToken(for: account)
++            } catch is CancellationError {
++                throw CancellationError()
++            } catch {
++                throw LauncherError(message: "Microsoft account offline. Sign in again to refresh the session or select an offline profile in Accounts.")
++            }
+             let data = try JSONSerialization.data(withJSONObject: [
+                 "name": account.name, "uuid": account.id, "access_token": token, "user_type": "msa",
+             ])
+@@ -47,7 +62,7 @@ struct LauncherRoot: View {
+     }
+ }
+ 
+-enum AppTab: Hashable { case play, addons, settings, search }
++enum AppTab: Hashable { case play, library, addons, settings, search }
+ 
+ struct RootView: View {
+     @EnvironmentObject private var store: LauncherStore
+@@ -68,6 +83,9 @@ struct RootView: View {
+             PlayView()
+                 .tabItem { Label("Play", systemImage: "play.fill") }
+                 .tag(AppTab.play)
++            LibraryView()
++                .tabItem { Label("Library", systemImage: "books.vertical.fill") }
++                .tag(AppTab.library)
+             AddonsView()
+                 .tabItem { Label("Add-ons", systemImage: "puzzlepiece.extension.fill") }
+                 .tag(AppTab.addons)
+diff --git a/packaging/ios/Launcher/Screens/AccountsView.swift b/packaging/ios/Launcher/Screens/AccountsView.swift
+index 22abf29d2ccff3f4215a0ef7f9cce045f4c8795e..b7f155afa3555a5fff63c2b1ff655515078d0ef7 100644
+--- a/packaging/ios/Launcher/Screens/AccountsView.swift
++++ b/packaging/ios/Launcher/Screens/AccountsView.swift
+@@ -39,13 +39,105 @@ struct PlayerHead: View {
+     }
+ }
+ 
++struct OfflinePlayerHead: View {
++    let name: String?
++    let size: CGFloat
++    @AppStorage("showPublicOfflineHeads") private var showPublicHeads = false
++    @StateObject private var head = SkinHead()
++
++    private var lookup: String? {
++        guard showPublicHeads, let name,
++              name.range(of: #"^[A-Za-z0-9_]{1,16}$"#, options: .regularExpression) != nil else { return nil }
++        return name
++    }
++
++    var body: some View {
++        Group {
++            if lookup != nil, let face = head.face {
++                Image(uiImage: face).resizable().interpolation(.none)
++            } else {
++                Text(String((name ?? "?").prefix(1)).uppercased())
++                    .font(.system(size: size * 0.55, weight: .semibold))
++                    .frame(width: size, height: size)
++                    .background(Color.accentColor.opacity(0.15))
++            }
++        }
++        .frame(width: size, height: size)
++        .clipShape(RoundedRectangle(cornerRadius: size * 0.18))
++        .task(id: lookup) { await head.load(lookup) }
++        .accessibilityHidden(true)
++    }
++}
++
+ struct AccountsView: View {
++    @AppStorage("showPublicOfflineHeads") private var showPublicHeads = false
+     @EnvironmentObject private var accounts: AccountStore
+     @State private var showSignIn = false
+     @State private var pendingSignOut: Account?
++    @State private var offlineDraft = ""
++    @State private var offlineError: String?
++    @State private var removingOffline: String?
++
++    private func selectOffline(_ name: String) {
++        do {
++            try accounts.useOffline(name)
++            offlineDraft = ""
++            offlineError = nil
++        } catch {
++            offlineError = "Couldn't save this name in the game folder."
++        }
++    }
++
++    private var localProfiles: some View {
++        Section {
++            ForEach(accounts.offline.names, id: \.self) { name in
++                Button { selectOffline(name) } label: {
++                    HStack {
++                        OfflinePlayerHead(name: name, size: 32)
++                        Text(name).foregroundStyle(.primary)
++                        Spacer()
++                        if accounts.selected == nil && accounts.offline.active == name {
++                            Image(systemName: "checkmark").foregroundStyle(.tint)
++                        }
++                    }
++                }
++                .swipeActions {
++                    Button("Remove", role: .destructive) { removingOffline = name }
++                }
++            }
++            HStack {
++                TextField("Player name", text: $offlineDraft)
++                    .textInputAutocapitalization(.never).autocorrectionDisabled()
++                    .accessibilityIdentifier("offline-name")
++                Button("Use offline") { selectOffline(offlineDraft) }
++                    .disabled(!OfflineProfiles.valid(offlineDraft))
++            }
++            if let offlineError { Text(offlineError).foregroundStyle(.red) }
++        } header: {
++            Text("Offline profiles")
++        } footer: {
++            Text("Use 1–16 visible ASCII characters without spaces. Your name determines your inventory on offline servers. Signing in is optional for local play.")
++        }
++        .confirmationDialog("Remove this offline name?", isPresented: Binding(
++            get: { removingOffline != nil }, set: { if !$0 { removingOffline = nil } }
++        ), presenting: removingOffline) { name in
++            Button("Remove", role: .destructive) {
++                do { try accounts.removeOffline(name) }
++                catch { offlineError = "Couldn't update this profile." }
++            }
++        } message: { _ in
++            Text("Your worlds and game files will stay on this device.")
++        }
++    }
+ 
+     var body: some View {
+         List {
++            localProfiles
++            Section {
++                Toggle("Show public Minecraft heads", isOn: $showPublicHeads)
++            } footer: {
++                Text("When enabled, Horizon looks up visible player names with Mojang for launcher pictures. This does not change your in-game skin.")
++            }
+             if !accounts.accounts.isEmpty {
+                 Section {
+                     ForEach(accounts.accounts) { account in
+@@ -69,13 +161,16 @@ struct AccountsView: View {
+             }
+ 
+             Section {
+-                Button("Add Microsoft Account", systemImage: "plus") {
+-                    accounts.startSignIn()
+-                    showSignIn = true
++                if MicrosoftAuth.clientID.isEmpty {
++                    Text("Microsoft sign-in is unavailable in this build. You can still use an offline profile.")
++                } else {
++                    Button { accounts.startSignIn(); showSignIn = true } label: {
++                        Label("Add Microsoft Account", systemImage: "plus")
++                    }
+                 }
+             } footer: {
+                 if accounts.accounts.isEmpty {
+-                    Text("Sign in with the Microsoft account that owns Minecraft Java Edition to join online servers. Single player and LAN work without an account.")
++                    Text("Sign in to join servers that require a verified Minecraft account.")
+                 }
+             }
+         }
+diff --git a/packaging/ios/Launcher/Screens/LibraryView.swift b/packaging/ios/Launcher/Screens/LibraryView.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..30b3850823a0b000f25c58cfb9bd6e88f63db1df
+--- /dev/null
++++ b/packaging/ios/Launcher/Screens/LibraryView.swift
+@@ -0,0 +1,72 @@
++import SwiftUI
++
++struct LibraryView: View {
++    @EnvironmentObject private var link: GameLink
++    @EnvironmentObject private var store: LauncherStore
++    @EnvironmentObject private var accounts: AccountStore
++    @State private var servers = false
++    @State private var creating = false
++
++    var body: some View {
++        NavigationStack {
++            LauncherScrollPage(refresh: reload) {
++                VStack(alignment: .leading, spacing: 18) {
++                    HStack {
++                        Label(accounts.displayName, systemImage: "person.crop.circle")
++                            .lineLimit(1)
++                        Spacer()
++                        Text(GameFolder.clean ? "Clean Horizon" : "Horizon")
++                            .foregroundStyle(.secondary)
++                    }
++                    Picker("Library", selection: $servers) {
++                        Text("Worlds").tag(false)
++                        Text("Servers").tag(true)
++                    }
++                    .pickerStyle(.segmented)
++                    .disabled(link.launching != nil)
++                    if GameFolder.requestedClean != GameFolder.clean {
++                        Text("Reopen Horizon to switch profiles before launching a world.")
++                    } else if store.game?.installed != true || link.requestingGameFiles {
++                        Text("Finish setting up your game files in Play first.")
++                    } else if servers {
++                        ServersPage(link: link)
++                    } else {
++                        WorldsSection(link: link) { creating = true }
++                            .disabled(link.launching != nil)
++                        if let status = link.launching {
++                            HStack {
++                                ProgressView()
++                                Text(status)
++                                Spacer()
++                                Button("Cancel") { link.cancelLaunch() }
++                            }
++                        }
++                    }
++                }
++            }
++            .navigationTitle("Library")
++            .toolbar {
++                ToolbarItem(placement: .navigationBarTrailing) {
++                    NavigationLink { GalleryPage().navigationTitle("Screenshots") } label: {
++                        Label("Screenshots", systemImage: "photo.on.rectangle")
++                    }
++                }
++            }
++            .sheet(isPresented: $creating) {
++                NewWorldSheet { settings in
++                    creating = false
++                    Task { await link.create(settings) }
++                }
++            }
++            .alert("Horizon", isPresented: Binding(
++                get: { link.problem != nil }, set: { if !$0 { link.problem = nil } }
++            )) { Button("OK", role: .cancel) {} } message: { Text(link.problem ?? "") }
++            .task(id: link.canList) { if link.canList { await link.reload() } }
++        }
++    }
++
++    private func reload() async {
++        await link.refresh()
++        if link.canList { await link.reload() }
++    }
++}
+diff --git a/packaging/ios/Launcher/Screens/PlayView.swift b/packaging/ios/Launcher/Screens/PlayView.swift
+index 602d0fd4dc310d51ee79a98ad31835ee8d3307bc..1de63c6d613b79ee477b7e81d93d5fe3641e66f5 100644
+--- a/packaging/ios/Launcher/Screens/PlayView.swift
++++ b/packaging/ios/Launcher/Screens/PlayView.swift
+@@ -1,11 +1,13 @@
+ import SwiftUI
+ import UIKit
++import UniformTypeIdentifiers
+ 
+ struct PlayView: View {
+     @EnvironmentObject private var store: LauncherStore
+     @EnvironmentObject private var accounts: AccountStore
+     @State private var showAccounts = false
+     @State private var showModes = false
++    @State private var importing = false
+     @State private var requestedClean = GameFolder.requestedClean
+ 
+     var body: some View {
+@@ -25,7 +27,7 @@ struct PlayView: View {
+                                            message: "Close Horizon in the app switcher, then reopen it. Your worlds and add-ons are kept.",
+                                            actionTitle: "Change selection") { showModes = true }
+                     } else if let game = store.game {
+-                        PlayContent(game: game)
++                        PlayContent(game: game, importing: $importing)
+                     }
+                 }
+             }
+@@ -33,10 +35,16 @@ struct PlayView: View {
+             // In the navigation bar, so it always sits below the status bar and Dynamic Island.
+             .toolbar {
+                 ToolbarItem(placement: .topBarLeading) {
+-                    Button("Vanilla") { showModes = true }
++                    Button("Game mode") { showModes = true }
+                 }
+                 ToolbarItem(placement: .topBarTrailing) { accountButton }
+             }
++            .fileImporter(isPresented: $importing, allowedContentTypes: [.zip]) { result in
++                switch result {
++                case let .success(url): Task { await store.importPreparedFiles(url) }
++                case let .failure(error): store.launchError = error.localizedDescription
++                }
++            }
+             .sheet(isPresented: $showModes) {
+                 VanillaView(requestedClean: $requestedClean)
+             }
+@@ -50,7 +58,7 @@ struct PlayView: View {
+         }
+     }
+ 
+-    /// Signed-in player (head + name), or Sign In. Opens Accounts.
++    /// Both profile types use the same picker.
+     private var accountButton: some View {
+         Button { showAccounts = true } label: {
+             HStack(spacing: 8) {
+@@ -58,13 +66,13 @@ struct PlayView: View {
+                     PlayerHead(url: account.skinURL, size: 22)
+                     Text(account.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                 } else {
+-                    Image(systemName: "person.crop.circle")
+-                    Text("Sign In").font(.subheadline.weight(.semibold))
++                    OfflinePlayerHead(name: accounts.offline.active, size: 22).id(accounts.offline.active)
++                    Text(accounts.displayName).font(.subheadline.weight(.semibold)).lineLimit(1)
+                 }
+             }
+             .padding(.horizontal, 4)
+         }
+-        .accessibilityLabel(accounts.selected.map { "Account \($0.name)" } ?? "Sign in")
++        .accessibilityLabel("Account \(accounts.displayName)")
+     }
+ }
+ 
+@@ -114,22 +122,22 @@ private struct VanillaView: View {
+                 } header: {
+                     Text("Vanilla Java")
+                 } footer: {
+-                    Text("Choose a version, then tap Play in the Amethyst companion. Java requires a compatible runtime and JIT. Each release has separate worlds.")
++                    Text("Choose a version to open the Vanilla companion included with Horizon. Java needs JIT. Use an offline name for installed versions. Each version keeps separate worlds.")
+                 }
+             }
+-            .navigationTitle("Vanilla")
++            .navigationTitle("Game mode")
+             .navigationBarTitleDisplayMode(.inline)
+             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+             .alert("Set up Vanilla Java", isPresented: Binding(
+                 get: { missing != nil }, set: { if !$0 { missing = nil } }
+             )) {
+-                Button("Get companion IPA") {
+-                    open("https://github.com/mxsynry/cracked-horizon/actions/workflows/vanilla-mobile.yml")
++                Button("Get the iOS package") {
++                    open("https://github.com/mxsynry/cracked-horizon/actions/workflows/mobile-build.yml")
+                 }
+                 Button("Open Amethyst") { open("amethyst://") }
+                 Button("Cancel", role: .cancel) {}
+             } message: {
+-                Text("Install and sign the companion IPA, or choose Minecraft \(previous) manually in an existing Amethyst installation.")
++                Text("Sign and install both apps in the Horizon iOS package, or choose Minecraft \(previous) manually in an existing Amethyst installation.")
+             }
+             .alert("Couldn't change mode", isPresented: Binding(
+                 get: { failure != nil }, set: { if !$0 { failure = nil } }
+@@ -177,12 +185,20 @@ private struct PlayContent: View {
+     @EnvironmentObject private var store: LauncherStore
+     @EnvironmentObject private var addons: AddonStore
+     let game: GameVersion
++    @Binding var importing: Bool
+ 
+     var body: some View {
+         ScrollView {
+             VStack(spacing: 8) {
+                 Hero(game: game)
+                     .frame(height: 520)
++                if !game.installed {
++                    Button { importing = true } label: {
++                        Label("Import prepared Horizon ZIP", systemImage: "folder")
++                    }
++                    .disabled(store.install?.isActive == true)
++                    .padding()
++                }
+                 details.padding(.horizontal, 20)
+             }
+             .padding(.bottom, 32)
+diff --git a/packaging/ios/Launcher/Screens/ReleaseNotesView.swift b/packaging/ios/Launcher/Screens/ReleaseNotesView.swift
+index ef59843daacb6927ed8bd88d9c44ddbe0f94ee31..6a0ae61f9638709316b5bcec52bfc75729ec34d1 100644
+--- a/packaging/ios/Launcher/Screens/ReleaseNotesView.swift
++++ b/packaging/ios/Launcher/Screens/ReleaseNotesView.swift
+@@ -18,7 +18,7 @@ struct ReleaseNotesView: View {
+                     }
+                 } header: {
+                     HStack(alignment: .firstTextBaseline) {
+-                        Text("\(release.version) · build \(release.build)").monospacedDigit()
++                        Text(release.version).monospacedDigit()
+                         if updates.isCurrent(release) { tag("Installed", .secondary) }
+                         else if updates.isNewer(release) { tag("New", .ember) }
+                         Spacer()
+@@ -104,7 +104,7 @@ struct WhatsNewSheet: View {
+         NavigationStack {
+             ScrollView {
+                 VStack(alignment: .leading, spacing: 16) {
+-                    Text("Horizon \(release.version), build \(release.build)")
++                    Text("Horizon \(release.version)")
+                         .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                     ReleaseNotesBody(notes: release.notes)
+                 }
+diff --git a/packaging/ios/Launcher/Screens/SettingsView.swift b/packaging/ios/Launcher/Screens/SettingsView.swift
+index c68083d1d9fe112c705d8ef3900ef00387c39e38..ff87cb4f08e409b420c543af2660a54613732b4d 100644
+--- a/packaging/ios/Launcher/Screens/SettingsView.swift
++++ b/packaging/ios/Launcher/Screens/SettingsView.swift
+@@ -11,10 +11,14 @@ struct SettingsView: View {
+                 Section {
+                     NavigationLink { AccountsView() } label: {
+                         HStack(spacing: 12) {
+-                            PlayerHead(url: accounts.selected?.skinURL, size: 40)
++                            if let selected = accounts.selected {
++                                PlayerHead(url: selected.skinURL, size: 40)
++                            } else {
++                                OfflinePlayerHead(name: accounts.offline.active, size: 40).id(accounts.offline.active)
++                            }
+                             VStack(alignment: .leading, spacing: 2) {
+-                                Text(accounts.selected?.name ?? "Sign In").font(.headline)
+-                                Text(accounts.selected == nil ? "Microsoft account, to play online"
++                                Text(accounts.displayName).font(.headline)
++                                Text(accounts.selected == nil ? "Offline profile"
+                                      : accounts.accounts.count > 1 ? "\(accounts.accounts.count) accounts" : "Microsoft account")
+                                     .font(.caption).foregroundStyle(.secondary)
+                             }
+@@ -23,17 +27,6 @@ struct SettingsView: View {
+                 }
+ 
+                 Section {
+-                    LabeledContent("Resolution") {
+-                        Text(store.settings.resolutionScale, format: .percent.precision(.fractionLength(0)))
+-                            .monospacedDigit()
+-                    }
+-                    Slider(value: $store.settings.resolutionScale, in: 0.5...1, step: 0.05) {
+-                        Text("Resolution")
+-                    } minimumValueLabel: {
+-                        Image(systemName: "tortoise")
+-                    } maximumValueLabel: {
+-                        Image(systemName: "sparkles")
+-                    }
+                     Picker("Frame Rate", selection: $store.settings.frameRate) {
+                         Text("30 fps").tag(30)
+                         Text("60 fps").tag(60)
+@@ -42,19 +35,15 @@ struct SettingsView: View {
+                 } header: {
+                     Text("Graphics")
+                 } footer: {
+-                    Text("Lower resolution saves battery and keeps older devices cool.")
++                    Text("Lower frame rates save battery and reduce heat.")
+                 }
+ 
+                 Section("Controls") {
+                     Toggle("Toggle Sprint", isOn: $store.settings.toggleSprint)
+-                    LabeledContent("Hotbar Height") {
+-                        Text("+\(Int(store.settings.hotbarOffset)) pt").monospacedDigit()
+-                    }
+-                    Slider(value: $store.settings.hotbarOffset, in: 0...60, step: 4) {
+-                        Text("Hotbar Height")
+-                    }
+                     Toggle("Haptics", isOn: $store.settings.hapticsEnabled)
+-                    NavigationLink { TouchControlsSettings() } label: {
++                    NavigationLink {
++                        ScrollView { TouchControlsSettings().padding() }
++                    } label: {
+                         Label("Touch Controls", systemImage: "hand.draw")
+                     }
+                 }
+@@ -69,19 +58,6 @@ struct SettingsView: View {
+                     Text("Add-ons are in the Files app under On My iPhone › Horizon.")
+                 }
+ 
+-                Section {
+-                    SocialLink(title: "Join the Discord", detail: "discord.gg/kellyinc",
+-                               icon: "discord", tint: Color(hex: 0x5865F2),
+-                               url: URL(string: "https://discord.gg/kellyinc")!)
+-                    SocialLink(title: "Follow on X", detail: "@heyskylo",
+-                               icon: "x", tint: .black,
+-                               url: URL(string: "https://x.com/heyskylo")!)
+-                } header: {
+-                    Text("Community")
+-                } footer: {
+-                    Text("Get help, share builds and hear about updates first.")
+-                }
+-
+                 Section("About") {
+                     LabeledContent("Launcher", value: Bundle.main.shortVersion)
+                     NavigationLink { ReleaseNotesView() } label: {
+@@ -90,7 +66,7 @@ struct SettingsView: View {
+                     NavigationLink { LogsSettings() } label: {
+                         Label("Logs", systemImage: "doc.zipper")
+                     }
+-                    Link(destination: URL(string: "https://github.com/heyskylo/horizon-ios/issues/new")!) {
++                    Link(destination: URL(string: "https://github.com/mxsynry/cracked-horizon/issues/new")!) {
+                         Label("Report a Problem", systemImage: "ladybug")
+                     }
+                 }
+diff --git a/packaging/ios/Launcher/Servers.swift b/packaging/ios/Launcher/Servers.swift
+index 7bcd5d8d9c51a074a2b16460cf667269e560ceae..e3eb4672fc88c6231efa8d2f844830e11936e331 100644
+--- a/packaging/ios/Launcher/Servers.swift
++++ b/packaging/ios/Launcher/Servers.swift
+@@ -5,7 +5,6 @@ import UIKit
+ /// latency, tap to join, hold to remove; Add Server and Direct Connection above.
+ struct ServersPage: View {
+     @ObservedObject var link: GameLink
+-    @ObservedObject var account: MicrosoftAccount
+     @State private var adding = false
+     @State private var direct = ""
+     @State private var removing: Server?
+diff --git a/packaging/ios/Launcher/TouchControls.swift b/packaging/ios/Launcher/TouchControls.swift
+index 6a34386a53adc1cf830a7fe0d9fed7b0ed0976c7..8648752ee0a1fec9af5b7a139c8c1edf10fe60f4 100644
+--- a/packaging/ios/Launcher/TouchControls.swift
++++ b/packaging/ios/Launcher/TouchControls.swift
+@@ -818,12 +818,10 @@ private final class GameGlassButton: UIView {
+     private let label = UILabel()
+     private var last: [Float] = []
+ 
+-    @available(iOS 26.0, *)
+-    init() {
++    init(effect: UIVisualEffect) {
+         super.init(frame: .zero)
+         isUserInteractionEnabled = false
+         accessibilityElementsHidden = true
+-        let effect = UIGlassEffect(style: .regular)
+         let glass = UIVisualEffectView(effect: effect)
+         glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+         glass.clipsToBounds = true
+@@ -835,7 +833,7 @@ private final class GameGlassButton: UIView {
+         label.minimumScaleFactor = 0.5
+         addSubview(label)
+     }
+-    required init?(coder: NSCoder) { fatalError("Use init()") }
++    required init?(coder: NSCoder) { return nil }
+ 
+     func place(_ record: UnsafeBufferPointer<Float>, unit: CGFloat) {
+         let r = CGRect(x: CGFloat(record[0]) * unit, y: CGFloat(record[1]) * unit,
+@@ -890,7 +888,7 @@ final class TouchGestureBridge: NSObject, UIGestureRecognizerDelegate {
+                 return false
+             }
+             if index == glassButtons.count {
+-                let button = GameGlassButton()
++                let button = GameGlassButton(effect: UIGlassEffect(style: .regular))
+                 surface.insertSubview(button, at: 0)
+                 glassButtons.append(button)
+             }
+diff --git a/tools/ci/ios_release.py b/tools/ci/ios_release.py
+index 65eaefbf944921e0b5e3382e1119cc6a3859634e..4cd44b16e067fa85bda4c76cf8b1e1122aee9f06 100644
+--- a/tools/ci/ios_release.py
++++ b/tools/ci/ios_release.py
+@@ -34,7 +34,10 @@ def release_version(run, attempt):
+         raise ValueError("Invalid workflow run or attempt")
+     # Fresh forks have independent counters; keep their preview builds at the base.
+     patch = BASE_PATCH + max(0, int(run) - BASE_RUN)
+-    return f"0.1.{patch}", f"{run}.{attempt}"
++    version = os.environ.get("HORIZON_LAUNCHER_VERSION", f"0.1.{patch}")
++    if not VERSION.fullmatch(version):
++        raise ValueError("Invalid launcher version")
++    return version, f"{run}.{attempt}"
+ 
+ 
+ def read_bundle_info(data, path):

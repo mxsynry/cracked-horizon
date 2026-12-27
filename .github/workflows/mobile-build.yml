@@ -58,7 +58,18 @@ jobs:
         with:
           persist-credentials: false
           path: distribution
-          sparse-checkout: mobile
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /mobile/
+            /launcher/Cargo.toml
+      - name: Read the launcher version
+        working-directory: distribution
+        run: |
+          python3 - <<'PYVERSION' >> "$GITHUB_ENV"
+          import tomllib
+          with open("launcher/Cargo.toml", "rb") as manifest:
+              print("HORIZON_LAUNCHER_VERSION=" + tomllib.load(manifest)["package"]["version"])
+          PYVERSION
       - name: Read Android source pin
         id: pin
         working-directory: distribution
@@ -248,7 +259,18 @@ jobs:
         with:
           persist-credentials: false
           path: distribution
-          sparse-checkout: mobile
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /mobile/
+            /launcher/Cargo.toml
+      - name: Read the launcher version
+        working-directory: distribution
+        run: |
+          python3 - <<'PYVERSION' >> "$GITHUB_ENV"
+          import tomllib
+          with open("launcher/Cargo.toml", "rb") as manifest:
+              print("HORIZON_LAUNCHER_VERSION=" + tomllib.load(manifest)["package"]["version"])
+          PYVERSION
       - name: Read iOS source pin
         id: pin
         working-directory: distribution
@@ -270,10 +292,22 @@ jobs:
           workspaces: source
           save-if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
           shared-key: horizon-mobile-ios-arm64
-      - name: Check Xcode and build the game
+      - name: Check the Swift launcher on the minimum supported iOS version
         run: |
           set -euo pipefail
           bash tools/ci/ios-toolchain.sh
+          xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 \
+            packaging/ios/Launcher/Model/OfflineProfiles.swift ../distribution/mobile/ios/OfflineProfilesTests.swift \
+            -o "$RUNNER_TEMP/offline-profiles"
+          "$RUNNER_TEMP/offline-profiles"
+          sources=()
+          while IFS= read -r -d '' file; do sources+=("$file"); done < <(find packaging/ios/Launcher -name '*.swift' -print0)
+          xcrun --sdk iphoneos swiftc -typecheck -parse-as-library -swift-version 5 \
+            -target "arm64-apple-ios$IPHONEOS_DEPLOYMENT_TARGET" -module-name HorizonLauncherKit \
+            -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" "${sources[@]}"
+      - name: Build the native Horizon game
+        run: |
+          set -euo pipefail
           command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
           cargo build --release --locked --target "$IOS_TARGET" -p horizon-official --no-default-features --features audio,horizon-extras
       - name: Bundle and audit the unsigned app
@@ -284,7 +318,11 @@ jobs:
             -target HorizonGame -configuration Release -sdk iphoneos -arch arm64 \
             CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY= CODE_SIGNING_REQUIRED=NO \
             DEBUG_INFORMATION_FORMAT=dwarf CONFIGURATION_BUILD_DIR="$PWD/build-ios" \
-            build > xcode-game-build.log 2>&1 || { tail -60 xcode-game-build.log; exit 1; }
+            build > xcode-game-build.log 2>&1 || {
+              grep -E 'error:|fatal error:|Undefined symbols' xcode-game-build.log || true
+              tail -60 xcode-game-build.log
+              exit 1
+            }
           metadata=(--expect-commit "$GITHUB_SHA" --run-number "$GITHUB_RUN_NUMBER" --run-attempt "$GITHUB_RUN_ATTEMPT")
           if [[ -n "$HORIZON_MSA_CLIENT_ID" ]]; then
             metadata+=(--client-id "$HORIZON_MSA_CLIENT_ID")
@@ -311,3 +349,61 @@ jobs:
           path: source/dist/Horizon-Mobile-iOS-*
           if-no-files-found: error
           compression-level: 0
+
+  package-ios:
+    name: iOS · Horizon and Vanilla
+    needs: [ios, java]
+    if: >-
+      !cancelled() && inputs.companions && needs.ios.result == 'success' &&
+      (inputs.platform == 'both' || inputs.platform == 'ios')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: mobile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Horizon-Mobile-iOS
+          path: apps
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Horizon-Vanilla-iOS-Companion-only
+          path: apps
+      - name: Verify both applications and their release catalogs
+        run: python3 -m mobile.package_pair ios apps "$GITHUB_SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: apps/Install-Horizon-iOS.zip
+          archive: false
+          if-no-files-found: error
+
+  package-android:
+    name: Android · Horizon and Vanilla
+    needs: [android, java]
+    if: >-
+      !cancelled() && inputs.companions && needs.android.result == 'success' &&
+      (inputs.platform == 'both' || inputs.platform == 'android')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: mobile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Horizon-Mobile-Android-arm64
+          path: apps
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Horizon-Vanilla-Android-Companion-only
+          path: apps
+      - name: Verify both applications and their release catalogs
+        run: python3 -m mobile.package_pair android apps "$GITHUB_SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: apps/Install-Horizon-Android.zip
+          archive: false
+          if-no-files-found: error

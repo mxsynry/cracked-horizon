@@ -2,7 +2,7 @@
 
 An unofficial Horizon launcher with offline profiles, built in Rust. Play native Horizon or manage separate Minecraft Java Edition instances from the same launcher.
 
-[Download the launcher](https://github.com/mxsynry/cracked-horizon/releases) · [Build artifacts](https://github.com/mxsynry/cracked-horizon/actions/workflows/launcher-compile.yml) · [Horizon upstream](https://github.com/horizon-rust/horizon)
+[Download the launcher](https://github.com/mxsynry/cracked-horizon/releases) · [Build artifacts](https://github.com/mxsynry/cracked-horizon/actions/workflows/launcher-compile.yml) · [Horizon upstream](https://github.com/horizon-rust/horizon) · [Credits](CREDITS.md)
 
 ![A Horizon world viewed from a lookout](docs/media/readme/hero-lookout.webp)
 
@@ -17,17 +17,21 @@ Choose the archive for your system from [Releases](https://github.com/mxsynry/cr
 | Windows x64 | `Horizon-Offline-windows-x64.zip` |
 | Windows ARM64 | `Horizon-Offline-windows-arm64.zip` |
 | Linux x64 | `Horizon-Offline-linux-x64.tar.gz` |
-| Android ARM64 | `Horizon-Mobile-Android-arm64.apk` |
+| Android ARM64 | `Install-Horizon-Android.zip` |
 | Starling for Android ARM64 | `Horizon-Starling-Android-arm64.apk` |
-| iPhone and iPad ARM64 | `Horizon-Mobile-iOS-unsigned.ipa` |
+| iPhone and iPad ARM64 | `Install-Horizon-iOS.zip` |
 
-1. On desktop, extract the whole archive and open **Horizon Offline.app** on macOS, or run `horizon-launcher` on Linux and `horizon-launcher.exe` on Windows.
+On a phone or tablet, [install Horizon Mobile first](#android-iphone-and-ipad). The Vanilla app runs Java Edition.
+
+### Desktop setup
+
+1. Extract the whole archive and open **Horizon Offline.app** on macOS, or run `horizon-launcher` on Linux and `horizon-launcher.exe` on Windows.
 2. Choose an offline name in **Settings → Account**, or sign in with Microsoft.
 3. Install a Horizon build from **Versions**. **Prepare & Play** uses the pinned Minecraft Java Edition files from your installation and rebuilds outdated prepared resources. You can also create a separate Java Edition instance.
 
 The launcher and game archives contain Horizon code. Preparing a game needs a compatible copy of the Minecraft files.
 
-## Offline profiles and looks
+## Desktop profiles and looks
 
 - Open **Manage accounts** to remove the generated Player profile. Your worlds stay on disk. If you remove your last player, add a name or sign in before playing again.
 - Select an offline profile and go to **Wardrobe → Skins and capes**. Choose from 18 skins and 18 capes, import PNGs or search for a public look by name. Minecraft, Ely.by, Laby.net and TLauncher lookups leave your own username unchanged. Laby.net resolves the current public Minecraft profile. The library keeps imported artwork for reuse across profiles.
@@ -51,9 +55,10 @@ The rebuilt game lets a server decide whether to accept an offline player when i
 
 ## Android, iPhone and iPad
 
-Horizon Mobile supports gyroscope aiming on both platforms. iOS 26 adds native Liquid Glass controls, with a fallback for earlier systems and Reduce Transparency. Sign the IPA before installing it.
+Extract the ZIP for your device. It contains two apps. **Open Horizon Mobile first** (`Horizon-Mobile-iOS-unsigned.ipa` or `Horizon-Mobile-Android-arm64.apk`). Install the Vanilla companion alongside it for Java Edition. Sign each IPA before installation. Java on iOS also needs a compatible JIT setup.
 
-Starling is a separate Android app with its own profiles, touch controls, content browser and performance tools. It can be installed alongside Horizon Mobile. The **Play → Vanilla** choices below belong to Horizon Mobile.
+- **iOS** — In **Play**, tap the account at the top right, enter a name and choose **Use offline**. Select **Game mode** at the top left. **Library** lists worlds, servers and screenshots.
+- **Android** — Select **Offline Profile** in the account picker. Open **Play → Vanilla** to switch modes.
 
 | Mode | What opens | Your saves |
 | --- | --- | --- |
@@ -61,7 +66,25 @@ Starling is a separate Android app with its own profiles, touch controls, conten
 | Clean Horizon | The native engine with add-ons disabled | A separate `clean-horizon` folder |
 | Vanilla Java | Your chosen Java release in the Amethyst companion | A separate folder for each release |
 
-Switching native profiles restarts the Android app. On iOS, close the app in the app switcher and reopen it. For Vanilla Java, install the matching [Android or iOS companion](https://github.com/mxsynry/cracked-horizon/actions/workflows/vanilla-mobile.yml), select a release, then tap **Play** in Amethyst. An existing Amethyst installation lets you choose the release there manually. Java on iOS requires a compatible JIT setup. [Mobile installation, build steps and source revisions](docs/mobile-builds.md)
+Switching native profiles restarts the Android app. On iOS, close Horizon in the app switcher and reopen it. For Vanilla Java, select a release in Horizon and tap **Play** in the companion. The companion has its own offline accounts for installed versions.
+
+Both platforms support gyroscope aiming. iOS 26 adds native Liquid Glass controls. Starling is a separate Android app with its own profiles, touch controls, content browser and performance tools. [Compare features and see installation steps](docs/mobile-builds.md).
+
+## Move clients and servers
+
+[Export an instance or a stopped server](docs/portable-archives.md) as **Horizon (.hfmc)** or **Sunrise (.sfmc)**. Choose **Export** for an instance or **HorizonX → Backups** for a server. Drop the archive on the launcher to restore a separate copy. Client exports also support FolaMC's **.fmcpack** and **.fmczip** formats.
+
+## Horizon Web
+
+Run [Horizon Web](https://github.com/mxsynry/cracked-horizon/actions/workflows/web-build.yml) to build the WebGPU client. Download and extract the **Horizon-Web** artifact, then run the following command from its folder with Python 3.11 or newer.
+
+```sh
+python3 launch.py /path/to/prepared-resources
+```
+
+[Prepare the game files and start the browser client](docs/horizon-web.md). Horizon Web needs **Minecraft 26.4.1** resources. The desktop engine uses **26.3**. Open [the local launcher](http://127.0.0.1:3000/) in a WebGPU browser such as Chrome 137 or newer and choose a name for solo play.
+
+For a local build, install Rust 1.100.1 with the `wasm32-wasip1-threads` target, Clang, LLVM, Bun 1.3.5, Git and Python 3.11+. Run `python3 packaging/browser/build.py /path/to/new-source-dir dist/Horizon-Web`, then `python3 packaging/browser/verify.py dist/Horizon-Web`. The build fetches [ekaii's browser port](https://forgejo.ekaii.fr/exo/horizon-web) at a pinned revision. It contains no prepared game files.
 
 ## Build from source
 
@@ -79,6 +102,6 @@ For a standalone game archive, run [Horizon game build](https://github.com/mxsyn
 
 ## Credits and license
 
-Based on Horizon by Ludovic Marie, the Horizon Team, and its contributors. This fork draws inspiration from FreeSM, Horizon Offline Launcher, Elyhorizon, and Horizon Atlas. [Desktop upstream revision](https://github.com/horizon-rust/horizon/commit/8e1dd4400312fe507c9e9dc9ccc429f1666aac2a) · [Mobile and hosting credits](docs/mobile-builds.md)
+Based on Horizon by Ludovic Marie, the Horizon Team, and its contributors. [Project credits](CREDITS.md) cover 11 application sources and one compatibility test source. This fork draws inspiration from FreeSM, Horizon Offline Launcher, Elyhorizon, and Horizon Atlas. [Desktop upstream revision](https://github.com/horizon-rust/horizon/commit/8e1dd4400312fe507c9e9dc9ccc429f1666aac2a) · [Mobile and hosting credits](docs/mobile-builds.md)
 
 Horizon is licensed under the [GNU LGPL v3 or later](LICENSE). Earlier MIT code and dependency notices are preserved in [LICENSES](LICENSES) and [Third Party Notices](THIRD_PARTY_NOTICES.md). This project is unaffiliated with Mojang and Microsoft.

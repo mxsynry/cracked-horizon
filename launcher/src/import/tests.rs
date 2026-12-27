@@ -436,3 +436,160 @@ fn a_mrpack_bomb_stops_at_the_limit_too() {
     assert!(!made.join("bomb").exists(), "the half-made instance goes");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn portable_client_formats_round_trip_without_profiles_or_other_worlds() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let home = root.join("home");
+    fs::create_dir_all(home.join("horizon-mods")).unwrap();
+    fs::write(home.join("horizon-mods/a.hmod"), b"local").unwrap();
+    fs::write(home.join("horizon-player.txt"), b"name:Private").unwrap();
+    fs::write(
+        home.join("options.txt"),
+        b"lastServer:private\nfullscreen:true\n",
+    )
+    .unwrap();
+    fs::create_dir_all(home.join("saves/Other")).unwrap();
+    fs::write(home.join("saves/Other/level.dat"), b"private").unwrap();
+    for format in [Format::Hfmc, Format::Sfmc, Format::Fmczip, Format::Fmcpack] {
+        let ext = format.extension();
+        let pack = root.join(format!("out.{ext}"));
+        export(&home, "Pack", format, &[], &[], &pack).unwrap();
+        assert!(export(&home, "Pack", format, &[], &[], &pack).is_err());
+        assert_eq!(what(&pack), Ok(Dropped::Instance));
+        let made = import_into(&pack, NONE, &maker(&root.join(ext))).unwrap();
+        assert_eq!(made.name, "Pack");
+        assert_eq!(
+            fs::read(made.home.join("horizon-mods/a.hmod")).unwrap(),
+            b"local"
+        );
+        assert!(!made.home.join("horizon-player.txt").exists());
+        assert!(!made.home.join("saves").exists());
+        assert!(!made.home.join("fola.instance.json").exists());
+        assert!(!fs::read_to_string(made.home.join("options.txt"))
+            .unwrap()
+            .contains("private"));
+    }
+}
+
+#[test]
+fn both_server_formats_require_a_stopped_server_and_restore_only_portable_data() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("server");
+    let entry = crate::servers::Entry {
+        dir: dir.clone(),
+        name: "Cloud".into(),
+        host: None,
+    };
+    for folder in ["Cove/region", "Cove/players", "mods", ".horizon", "logs"] {
+        fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    fs::write(
+        dir.join("server.toml"),
+        r#"[world]
+name = "Cove"
+game_mode = "creative"
+[engine]
+path = "private"
+[server]
+max_players = 12
+bind = "private"
+[properties]
+"rcon.password" = "private"
+"#,
+    )
+    .unwrap();
+    for path in [
+        "Cove/region/r.mca",
+        "Cove/players/user",
+        "mods/example.hmod",
+        "mods/token.txt",
+        ".horizon/control",
+        "logs/latest.log",
+    ] {
+        fs::write(dir.join(path), path).unwrap();
+    }
+    for format in [Format::Hfmc, Format::Sfmc] {
+        let file = temp.path().join(format!("Cloud.{}", format.extension()));
+        let lock = fs::File::create(dir.join(".horizon/lock")).unwrap();
+        lock.try_lock().unwrap();
+        assert!(portable::export_server(&entry, format, &file).is_err());
+        drop(lock);
+        portable::export_server(&entry, format, &file).unwrap();
+        assert_eq!(what(&file), Ok(Dropped::Server));
+        assert!(import_into(&file, NONE, &maker(temp.path())).is_err());
+        let out = temp.path().join(format.extension());
+        assert_eq!(portable::import_server(&file, &out).unwrap(), "Cloud");
+        assert!(portable::import_server(&file, &out).is_err());
+        assert_eq!(
+            fs::read(out.join("world/region/r.mca")).unwrap(),
+            b"Cove/region/r.mca"
+        );
+        assert!(out.join("mods/example.hmod").is_file());
+        for path in ["mods/token.txt", "world/players", ".horizon", "logs"] {
+            assert!(!out.join(path).exists());
+        }
+        let config = fs::read_to_string(out.join("server.toml")).unwrap();
+        assert!(
+            !config.contains("private") && config.contains("creative") && config.contains("12")
+        );
+        let mut archive = open(&file).unwrap();
+        assert_eq!(archive.len(), 4);
+        assert!(archive.by_name("server/.horizon/control").is_err());
+    }
+}
+
+#[test]
+fn portable_files_reject_wrong_engines_traversal_and_foreign_executables() {
+    let temp = tempfile::tempdir().unwrap();
+    let info = br#"{"name":"Bad","engine":"horizon","format_version":1,"kind":"server"}"#;
+    for path in [
+        "server/../bad",
+        "server/world/../../bad",
+        "server/engine.exe",
+        "server/world/C:/boot",
+        "server/.horizon/control",
+    ] {
+        let file = temp.path().join("server.hfmc");
+        zip_file(
+            &file,
+            &[
+                ("fola.instance.json", info),
+                ("server/server.toml", b"[world]"),
+                (path, b"invalid"),
+            ],
+        );
+        let out = temp.path().join("game");
+        assert!(portable::import_server(&file, &out).is_err());
+        assert!(!out.exists());
+        assert!(!temp.path().join("bad").exists());
+    }
+    let file = temp.path().join("wrong.sfmc");
+    zip_file(
+        &file,
+        &[
+            ("fola.instance.json", info),
+            ("server/server.toml", b"[world]"),
+        ],
+    );
+    assert!(what(&file).is_err());
+}
+
+#[test]
+fn imports_fola_java_bundles_into_the_game_folder_without_the_runtime_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("mods.fmczip");
+    zip_file(&file, &[("fola.instance.json", br#"{"format_version":1,"engine":"java","name":"Pack","loader":"Fabric","loader_version":"0.16.9","game_version":"1.21.4","java_path":"/private"}"#),
+        ("minecraft/mods/example.jar", b"example"),("outside.txt", b"no")]);
+    assert_eq!(what(&file), Ok(Dropped::Modpack));
+    let index = mrpack_index(&file).unwrap();
+    assert_eq!(index["dependencies"]["fabric-loader"], "0.16.9");
+    assert!(index.get("java_path").is_none());
+    let made = import_mrpack_into(&file, NONE, &maker(temp.path())).unwrap();
+    assert_eq!(
+        fs::read(made.home.join("mods/example.jar")).unwrap(),
+        b"example"
+    );
+    assert!(!made.home.join("outside.txt").exists());
+}
