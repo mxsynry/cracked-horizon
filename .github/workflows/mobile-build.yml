@@ -61,6 +61,8 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /mobile/
+            /crates/horizon-port-pack/src/zip_intake.rs
+            /crates/horizon-port-pack/src/zip_intake/
             /launcher/Cargo.toml
       - name: Read the launcher version
         working-directory: distribution
@@ -119,6 +121,8 @@ jobs:
               printf 'HORIZON_ANDROID_KEY_ALIAS=androiddebugkey\n'
               printf 'HORIZON_ANDROID_KEY_PASSWORD=android\n'
             } >> "$GITHUB_ENV"
+          else
+            echo "::notice::This APK uses a runner-generated key. Use Library to back up profiles before switching signing keys."
           fi
       - name: Build and audit the public APK
         run: |
@@ -161,8 +165,10 @@ jobs:
           persist-credentials: false
           path: distribution
           sparse-checkout: |
-            mobile
-            launcher/Cargo.toml
+            /mobile/
+            /crates/horizon-port-pack/src/zip_intake.rs
+            /crates/horizon-port-pack/src/zip_intake/
+            /launcher/Cargo.toml
           sparse-checkout-cone-mode: false
       - name: Read Horizon and Starling revisions
         id: pin
@@ -215,6 +221,8 @@ jobs:
             trap 'rm -f "$HORIZON_ANDROID_KEYSTORE"' EXIT
             printf '%s' "$DEV_KEYSTORE" | base64 --decode > "$HORIZON_ANDROID_KEYSTORE"
             export HORIZON_ANDROID_STORE_PASSWORD=android HORIZON_ANDROID_KEY_ALIAS=androiddebugkey HORIZON_ANDROID_KEY_PASSWORD=android
+          else
+            echo "::notice::This APK uses a runner-generated key. Use Library to back up profiles before switching signing keys."
           fi
           unset DEV_KEYSTORE
           rustc --edition=2024 --test crates/horizon-client/src/ha_launcher/device_math.rs -o "$RUNNER_TEMP/sensor-tests"
@@ -262,6 +270,8 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /mobile/
+            /crates/horizon-port-pack/src/zip_intake.rs
+            /crates/horizon-port-pack/src/zip_intake/
             /launcher/Cargo.toml
       - name: Read the launcher version
         working-directory: distribution
@@ -292,6 +302,8 @@ jobs:
           workspaces: source
           save-if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
           shared-key: horizon-mobile-ios-arm64
+      - name: Test library transfers and profile storage
+        run: cargo test --locked -p horizon-ios-launcher --lib
       - name: Check the Swift launcher on the minimum supported iOS version
         run: |
           set -euo pipefail
@@ -330,6 +342,8 @@ jobs:
           python3 tools/ci/ios_release.py --stamp-app build-ios/HorizonGame.app "${metadata[@]}"
           cmp ../distribution/mobile/vanilla/releases.txt \
             build-ios/HorizonGame.app/Frameworks/HorizonLauncherKit.framework/vanilla-releases.txt
+          cmp packaging/ios/Launcher/skin-catalog.json \
+            build-ios/HorizonGame.app/Frameworks/HorizonLauncherKit.framework/skin-catalog.json
           mkdir -p ipa/Payload
           cp -a build-ios/HorizonGame.app ipa/Payload/
           (cd ipa && zip -qry ../dist/Horizon-Mobile-iOS-unsigned.ipa Payload)

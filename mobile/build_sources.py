@@ -87,6 +87,41 @@ def stage_overlay(source: Path, overlay: Path, pin: dict) -> str:
     return hashlib.sha256(manifest).hexdigest()
 
 
+def shared_file(relative: Path) -> Path:
+    tracked = MOBILE.parent / relative
+    return tracked if tracked.is_file() else MOBILE / "distribution" / relative
+
+
+def stage_shared(platform: str, source: Path) -> list[dict[str, str]]:
+    """Install tracked, reusable modules at their declared paths in each pinned source."""
+    manifest = MOBILE / "shared/sources.json"
+    if not manifest.is_file():
+        return []
+    shared = json.loads(manifest.read_text(encoding="utf-8"))
+    staged = []
+    destinations = set()
+    for item in shared.get(platform, []):
+        original = Path(item["file"])
+        target = Path(item["path"])
+        if (original.is_absolute() or target.is_absolute() or ".." in original.parts
+                or ".." in target.parts or ".git" in target.parts or target in destinations):
+            raise SystemExit("Invalid shared mobile source mapping")
+        destinations.add(target)
+        destination = source / target
+        if (destination.exists() or destination.is_symlink()
+                or destination.parent.resolve() != source.resolve() / target.parent):
+            raise SystemExit(f"Shared mobile source would overwrite or redirect {target}")
+        data = shared_file(original).read_bytes()
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with destination.open("xb") as output:
+            output.write(data)
+        staged.append(dict(item, sha256=hashlib.sha256(data).hexdigest()))
+    if destinations:
+        subprocess.run(["git", "add", "-f", "--sparse", "--", *sorted(destinations)],
+                       cwd=source, check=True)
+    return staged
+
+
 def stage(platform: str, source: Path, distribution_revision: str, overlay: Path | None = None) -> None:
     pin = PLATFORMS[platform]
     check_revision(source, pin)
@@ -103,6 +138,9 @@ def stage(platform: str, source: Path, distribution_revision: str, overlay: Path
     baseline = subprocess.check_output(["git", "write-tree"], cwd=source, text=True).strip()
     paths = [MOBILE / patch["file"] for patch in pin["patches"]]
     subprocess.run(["git", "apply", "--index", "--whitespace=error", *paths], cwd=source, check=True)
+    shared = stage_shared(platform, source)
+    if shared:
+        details["shared_sources"] = shared
     if "catalog" in pin:
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(catalog)
@@ -127,6 +165,10 @@ def stage(platform: str, source: Path, distribution_revision: str, overlay: Path
             archive.write(MOBILE / notice, notice)
         archive.write(MOBILE / "build_sources.py", "build_sources.py")
         archive.write(MOBILE / "sources.json", "sources.json")
+        if shared:
+            archive.write(MOBILE / "shared/sources.json", "shared/sources.json")
+            for item in shared:
+                archive.write(shared_file(Path(item["file"])), "distribution/" + item["file"])
         if platform == "vanilla-android":
             archive.write(MOBILE / "vanilla/android_jre.sh", "vanilla/android_jre.sh")
         for path in paths:

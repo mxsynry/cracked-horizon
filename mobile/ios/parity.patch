@@ -1,0 +1,1613 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 8773ff06cf0f03372747b97df75f79879877556d..f35160954714757aad75ce3b210446e95ca9449b 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2302,6 +2302,8 @@ version = "0.1.0"
+ dependencies = [
+  "libc",
+  "log",
++ "serde_json",
++ "zip",
+ ]
+ 
+ [[package]]
+diff --git a/crates/horizon-client-render/src/skins.rs b/crates/horizon-client-render/src/skins.rs
+index 9027e2e062644bbeff3163bd30049895d68bb456..391e12136616f69b7d430afeee5803a57d2035a1 100644
+--- a/crates/horizon-client-render/src/skins.rs
++++ b/crates/horizon-client-render/src/skins.rs
+@@ -453,24 +453,26 @@ fn resolve_profile_cancellable(
+         return Ok(None);
+     };
+     let v: serde_json::Value = serde_json::from_slice(&body).map_err(|_| ())?;
+-    let profile = (|| Some(ResolvedProfile {
+-        id: crate::auth::parse_uuid(v.get("id")?.as_str()?)?,
+-        name: v.get("name")?.as_str()?.to_owned(),
+-        properties: v
+-            .get("properties")?
+-            .as_array()?
+-            .iter()
+-            .map(|p| {
+-                Some((
+-                    p.get("name")?.as_str()?.to_owned(),
+-                    p.get("value")?.as_str()?.to_owned(),
+-                    p.get("signature")
+-                        .and_then(|s| s.as_str())
+-                        .map(str::to_owned),
+-                ))
+-            })
+-            .collect::<Option<Vec<_>>>()?,
+-    }))();
++    let profile = (|| {
++        Some(ResolvedProfile {
++            id: crate::auth::parse_uuid(v.get("id")?.as_str()?)?,
++            name: v.get("name")?.as_str()?.to_owned(),
++            properties: v
++                .get("properties")?
++                .as_array()?
++                .iter()
++                .map(|p| {
++                    Some((
++                        p.get("name")?.as_str()?.to_owned(),
++                        p.get("value")?.as_str()?.to_owned(),
++                        p.get("signature")
++                            .and_then(|s| s.as_str())
++                            .map(str::to_owned),
++                    ))
++                })
++                .collect::<Option<Vec<_>>>()?,
++        })
++    })();
+     profile.ok_or(()).map(Some)
+ }
+ 
+@@ -1055,6 +1057,102 @@ fn read_offline_skin(path: &std::path::Path, model: &str) -> Result<(Vec<u8>, bo
+     Ok((skin, model == "slim"))
+ }
+ 
++/// Local wardrobe images in the launcher profile. Versioned atlas slots refresh when a selection changes.
++#[cfg(target_os = "ios")]
++#[derive(Default)]
++pub struct MobileLook {
++    pub skin: Option<(Vec<u8>, bool)>,
++    pub cape: Option<Vec<u8>>,
++    pub revision: u64,
++}
++
++#[cfg(target_os = "ios")]
++pub fn mobile_look(name: &str) -> std::sync::Arc<MobileLook> {
++    use std::{
++        cell::RefCell,
++        fmt::Write as _,
++        path::Path,
++        sync::Arc,
++        time::{Duration, Instant, SystemTime},
++    };
++    type Stamp = [Option<(SystemTime, u64)>; 3];
++    struct Cached {
++        key: String,
++        next: Instant,
++        stamp: Stamp,
++        look: Arc<MobileLook>,
++    }
++    thread_local! { static CACHE: RefCell<Option<Cached>> = const { RefCell::new(None) }; }
++    let mut name_key = String::new();
++    for byte in name.to_lowercase().bytes() {
++        let _ = write!(name_key, "{byte:02x}");
++    }
++    CACHE.with_borrow_mut(|slot| {
++        let now = Instant::now();
++        if let Some(cached) = slot.as_ref()
++            && cached.key == name_key
++            && now < cached.next
++        {
++            return cached.look.clone();
++        }
++        let home = Path::new("looks").join(&name_key);
++        let paths = [
++            home.join("skin.png"),
++            home.join("cape.png"),
++            home.join("slim"),
++        ];
++        let stamp = paths.each_ref().map(|path| {
++            let meta = std::fs::symlink_metadata(path).ok()?;
++            (meta.is_file() && meta.len() <= 512 * 1024)
++                .then(|| Some((meta.modified().ok()?, meta.len())))
++                .flatten()
++        });
++        let look = if let Some(cached) = slot.as_ref()
++            && cached.key == name_key
++            && cached.stamp == stamp
++        {
++            cached.look.clone()
++        } else {
++            let revision = slot
++                .as_ref()
++                .map_or(1, |cached| cached.look.revision.wrapping_add(1));
++            let skin = if stamp[0].is_some() {
++                read_offline_skin(
++                    &paths[0],
++                    if stamp[2].is_some() {
++                        "slim"
++                    } else {
++                        "classic"
++                    },
++                )
++                .ok()
++            } else {
++                None
++            };
++            let cape = if stamp[1].is_some() {
++                std::fs::read(&paths[1])
++                    .ok()
++                    .and_then(|data| crate::hud::decode_bytes(&data).ok())
++                    .and_then(|(w, h, rgba)| process_cape(w, h, &rgba))
++            } else {
++                None
++            };
++            Arc::new(MobileLook {
++                revision,
++                skin,
++                cape,
++            })
++        };
++        *slot = Some(Cached {
++            key: name_key,
++            next: now + Duration::from_secs(2),
++            stamp,
++            look: look.clone(),
++        });
++        look
++    })
++}
++
+ /// The signed-in account's own profile properties (`Minecraft.profileFuture`:
+ /// `fetchProfile(id, true)`, so its `textures` property is signed), or empty
+ /// without an answer. Blocks on the network.
+diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
+index d9a0e57693786ddbff1f9ba01b6d06af0f92b8ac..62b7e8908ca753c8d38ee7ab318c64788bed5802 100644
+--- a/crates/horizon-client/src/entry.rs
++++ b/crates/horizon-client/src/entry.rs
+@@ -17,16 +17,16 @@ fn into_app_sandbox() -> Result<std::path::PathBuf, String> {
+         .ok_or("iOS gave this app no HOME")?;
+     let describe = |error: std::io::Error| format!("{}: {error}", documents.display());
+     std::fs::create_dir_all(&documents).map_err(describe)?;
+-    let game = if horizon_client::import::clean_profile() {
+-        let clean = documents.join("clean-horizon");
+-        std::fs::create_dir_all(&clean).map_err(describe)?;
+-        if !std::fs::symlink_metadata(&clean).map_err(describe)?.is_dir() {
+-            return Err("The Clean Horizon folder must be a directory, not a link".into());
+-        }
+-        clean
+-    } else {
+-        documents.clone()
++    let key = horizon_ios_launcher::mobile_profile_key(&documents);
++    let game = match key.as_str() {
++        "clean" => documents.join("clean-horizon"),
++        "regular" => documents.clone(),
++        _ => documents.join("profiles").join(key),
+     };
++    std::fs::create_dir_all(&game).map_err(describe)?;
++    if !std::fs::symlink_metadata(&game).map_err(describe)?.is_dir() {
++        return Err("The native profile is unavailable.".into());
++    }
+     std::env::set_current_dir(game).map_err(describe)?;
+     Ok(documents)
+ }
+diff --git a/crates/horizon-client/src/game/network/remote/mod.rs b/crates/horizon-client/src/game/network/remote/mod.rs
+index b6bed9480d18bba47b34894a91e0c4d06c625df1..6612dc64f22a1d9c7b056c683a69ee86fe176ada 100644
+--- a/crates/horizon-client/src/game/network/remote/mod.rs
++++ b/crates/horizon-client/src/game/network/remote/mod.rs
+@@ -5895,6 +5895,31 @@ impl Game<'_> {
+                 }
+             }
+         }
++        #[cfg(target_os = "ios")]
++        {
++            let look = horizon_client::skins::mobile_look(&self.options.player_name());
++            let mut downloads = self.skin_downloads.borrow_mut();
++            if let Some((rgba, is_slim)) = &look.skin {
++                resolved.retain(|(id, _)| *id != local);
++                slim.remove(&local);
++                let location = format!("skins/horizon-local-{}", look.revision);
++                if downloads.image(&location).is_none() {
++                    downloads.remember_image(&location, rgba);
++                }
++                if *is_slim {
++                    slim.insert(local);
++                }
++                resolved.push((local, location));
++            }
++            if let Some(rgba) = &look.cape {
++                let location = format!("capes/horizon-local-{}", look.revision);
++                if downloads.image(&location).is_none() {
++                    downloads.remember_image(&location, rgba);
++                }
++                capes.insert(local, location);
++            }
++        }
++
+         // An offline name's skin from the launcher, where neither the server
+         // nor an account gives the local player one.
+         if !resolved.iter().any(|(u, _)| *u == local)
+diff --git a/crates/horizon-client/src/import.rs b/crates/horizon-client/src/import.rs
+index 5f73c1024d8b7f9ecb912d16efe3698f0cbc49e7..57f0a5c39eabac051c408a9200fdd9bc4cb3e965 100644
+--- a/crates/horizon-client/src/import.rs
++++ b/crates/horizon-client/src/import.rs
+@@ -280,14 +280,17 @@ pub fn waits_on_screen() -> bool {
+ /// A launch has one mod registry. Changing the selection applies on the next cold start.
+ pub fn clean_profile() -> bool {
+     static CLEAN: OnceLock<bool> = OnceLock::new();
+-    cfg!(target_os = "ios")
+-        && *CLEAN.get_or_init(|| {
++    *CLEAN.get_or_init(|| {
++        #[cfg(target_os = "ios")]
++        {
+             std::env::var_os("HOME").is_some_and(|home| {
+-                PathBuf::from(home)
+-                    .join("Library/Application Support/horizon-clean-profile")
+-                    .is_file()
++                horizon_ios_launcher::mobile_profile_key(&PathBuf::from(home).join("Documents"))
++                    == "clean"
+             })
+-        })
++        }
++        #[cfg(not(target_os = "ios"))]
++        false
++    })
+ }
+ 
+ /// The folder an import writes into: `Documents` on a phone, where the Files app and a cable both
+diff --git a/crates/horizon-ios-launcher/Cargo.toml b/crates/horizon-ios-launcher/Cargo.toml
+index 9aec43ffac61866e11e82410bf1162cc5f2e237f..6c406337d4d1c3da396c46cc681cc8096bdc8092 100644
+--- a/crates/horizon-ios-launcher/Cargo.toml
++++ b/crates/horizon-ios-launcher/Cargo.toml
+@@ -10,6 +10,12 @@ description = "Shows the SwiftUI launcher (packaging/ios/Launcher) over the game
+ [target.'cfg(target_os = "ios")'.dependencies]
+ libc = "0.2"
+ log = "0.4"
++serde_json = "1.0.151"
++zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
++
++[dev-dependencies]
++serde_json = "1.0.151"
++zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
+ 
+ [lints]
+ workspace = true
+diff --git a/crates/horizon-ios-launcher/src/lib.rs b/crates/horizon-ios-launcher/src/lib.rs
+index 771dfd978a2d5e8fd6443d4bda9a2839b1a5d51f..4f2a5baeebf6fac80157045c213286ac037e231c 100644
+--- a/crates/horizon-ios-launcher/src/lib.rs
++++ b/crates/horizon-ios-launcher/src/lib.rs
+@@ -17,6 +17,13 @@ use std::{
+     sync::{Mutex, PoisonError},
+ };
+ 
++#[cfg(target_os = "ios")]
++mod mobile_bridge;
++#[cfg(any(target_os = "ios", test))]
++mod mobile_library;
++#[cfg(target_os = "ios")]
++pub use mobile_bridge::profile_key as mobile_profile_key;
++
+ /// One line from the launcher, and the way back to it.
+ pub struct Request {
+     pub line: String,
+@@ -70,8 +77,24 @@ pub fn covered() -> bool {
+ /// Queue a request for the game's next frame. Coalesce status polls and
+ /// repeated cancellation requests for the same launch.
+ pub fn push(request: Request) {
++    #[cfg(target_os = "ios")]
++    if request.line.starts_with("launcher-library ") {
++        mobile_bridge::submit(request);
++        return;
++    }
+     let mut words = request.line.split_whitespace();
+-    let coalesces = match words.next() {
++    let verb = words.next();
++    #[cfg(target_os = "ios")]
++    if mobile_bridge::is_busy()
++        && matches!(
++            verb,
++            Some("launcher-start" | "world-open" | "world-create" | "connect")
++        )
++    {
++        request.answer(r#"{"error":"Finish the library transfer before starting the game."}"#);
++        return;
++    }
++    let coalesces = match verb {
+         Some("launcher-state" | "download-state" | "game-files-source") => true,
+         Some("launcher-cancel-start") => words.next().is_some(),
+         _ => false,
+diff --git a/crates/horizon-ios-launcher/src/mobile_bridge.rs b/crates/horizon-ios-launcher/src/mobile_bridge.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bc1d5fb974276609fecc6ec3f39d6a2bf0572e38
+--- /dev/null
++++ b/crates/horizon-ios-launcher/src/mobile_bridge.rs
+@@ -0,0 +1,129 @@
++use crate::{Request, mobile_library};
++use serde_json::{Value, json};
++use std::{
++    fs::{self, File},
++    path::{Path, PathBuf},
++    sync::atomic::{AtomicBool, Ordering},
++    time::{SystemTime, UNIX_EPOCH},
++};
++
++const PROFILE: &str = ".horizon-active-profile";
++static BUSY: AtomicBool = AtomicBool::new(false);
++
++pub fn profile_key(documents: &Path) -> String {
++    if let Ok(key) = fs::read_to_string(documents.join(PROFILE)) {
++        let key = key.trim();
++        if key == "clean"
++            || mobile_library::profiles(documents)
++                .iter()
++                .any(|(id, _)| key == format!("profile-{id}"))
++        {
++            return key.to_string();
++        }
++        return "regular".into();
++    }
++    if documents.parent().is_some_and(|home| {
++        home.join("Library/Application Support/horizon-clean-profile")
++            .is_file()
++    }) {
++        return "clean".into();
++    }
++    "regular".into()
++}
++
++pub fn is_busy() -> bool {
++    BUSY.load(Ordering::Acquire)
++}
++
++pub fn submit(request: Request) {
++    if BUSY.swap(true, Ordering::AcqRel) {
++        request.answer(r#"{"error":"A library transfer is already running."}"#);
++        return;
++    }
++    if std::thread::Builder::new()
++        .name("Library transfer".into())
++        .spawn(move || {
++            let message = match handle(&request.line) {
++                Ok(result) => result,
++                Err(error) => json!({"error": error.to_string()}),
++            };
++            BUSY.store(false, Ordering::Release);
++            request.answer(&message.to_string());
++        })
++        .is_err()
++    {
++        BUSY.store(false, Ordering::Release);
++    }
++}
++
++fn handle(line: &str) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
++    let json: Value = serde_json::from_str(
++        line.strip_prefix("launcher-library ")
++            .ok_or("Invalid library request.")?,
++    )?;
++    let home = std::env::var_os("HOME").ok_or("iOS gave this app no Documents folder.")?;
++    let documents = fs::canonicalize(PathBuf::from(home).join("Documents"))?;
++    let profile = fs::canonicalize(std::env::current_dir()?)?;
++    if !profile.starts_with(&documents) {
++        return Err("Open Horizon's game folder to use the library.".into());
++    }
++    match json["action"].as_str() {
++        Some("profiles") => {
++            let profiles: Vec<_> = mobile_library::profiles(&documents)
++                .iter()
++                .map(|(id, name)| json!({"key": format!("profile-{id}"), "name": name}))
++                .collect();
++            Ok(json!({"profiles": profiles}))
++        }
++        Some("friends") => list_friends(&profile),
++        Some("save-friend") => {
++            mobile_library::save_friend(
++                &profile,
++                json["name"].as_str().unwrap_or_default(),
++                json["address"].as_str().unwrap_or_default(),
++            )?;
++            list_friends(&profile)
++        }
++        Some("remove-friend") => {
++            let index = json["index"].as_str().ok_or("Select a friend.")?.parse()?;
++            mobile_library::remove_friend(&profile, index)?;
++            list_friends(&profile)
++        }
++        Some("import") => {
++            let path = PathBuf::from(json["path"].as_str().ok_or("Select an archive first.")?);
++            let filename = path
++                .file_name()
++                .and_then(|s| s.to_str())
++                .ok_or("Invalid archive name.")?;
++            let imported =
++                mobile_library::import_instance(File::open(&path)?, filename, &documents, || {
++                    false
++                })?;
++            Ok(
++                json!({"name": imported.title, "key": format!("profile-{}", imported.id), "message": imported.message()}),
++            )
++        }
++        Some("backup") => {
++            let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
++            let (label, suffix) = if json["format"] == "sunrise" {
++                ("Sunrise", "sfmc")
++            } else {
++                ("Horizon", "hfmc")
++            };
++            let destination = documents
++                .join("Backups")
++                .join(format!("{label}-{timestamp}.{suffix}"));
++            let title = json["name"].as_str().unwrap_or("Horizon backup");
++            mobile_library::export_instance(&profile, title, &destination, || false)?;
++            Ok(json!({"path": destination, "message": "Saved in Files under Horizon › Backups."}))
++        }
++        _ => Err("Unknown library action.".into()),
++    }
++}
++
++fn list_friends(profile: &Path) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
++    let friends: Vec<_> = mobile_library::friends(profile)?.into_iter().enumerate()
++        .map(|(index, record)| json!({"index": index, "name": record.name, "address": record.address}))
++        .collect();
++    Ok(json!({"friends": friends}))
++}
+diff --git a/packaging/ios/Launcher/GameLink.swift b/packaging/ios/Launcher/GameLink.swift
+index 5411fcc98fd34593a0facf27edd3b34bb7be5dd6..b0abb28eeb985c297d5e000468aa93d284655e86 100644
+--- a/packaging/ios/Launcher/GameLink.swift
++++ b/packaging/ios/Launcher/GameLink.swift
+@@ -8,18 +8,42 @@ enum GameFolder {
+         ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Documents")
+     static let profile = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+     static let clean = profile.lastPathComponent == "clean-horizon"
+-    private static let selection = URL(fileURLWithPath: NSHomeDirectory())
++    private static let selection = documents.appendingPathComponent(".horizon-active-profile")
++    private static let previousClean = URL(fileURLWithPath: NSHomeDirectory())
+         .appendingPathComponent("Library/Application Support/horizon-clean-profile")
+-    static var requestedClean: Bool { FileManager.default.fileExists(atPath: selection.path) }
+-
+-    static func selectClean(_ value: Bool) throws {
+-        if value {
+-            try FileManager.default.createDirectory(at: selection.deletingLastPathComponent(),
+-                                                    withIntermediateDirectories: true)
+-            try Data().write(to: selection, options: .atomic)
+-        } else if requestedClean {
+-            try FileManager.default.removeItem(at: selection)
++    static var activeKey: String {
++        if clean { return "clean" }
++        return instanceNumber(profile.lastPathComponent) == nil ? "regular" : profile.lastPathComponent
++    }
++    static var requestedKey: String {
++        if let key = try? String(contentsOf: selection, encoding: .utf8) {
++            let requested = key.trimmingCharacters(in: .whitespacesAndNewlines)
++            if requested == "clean" || requested == "regular" { return requested }
++            if instanceNumber(requested) != nil,
++               FileManager.default.fileExists(atPath: documents.appendingPathComponent("profiles")
++                .appendingPathComponent(requested).path) { return requested }
++            return "regular"
+         }
++        return FileManager.default.fileExists(atPath: previousClean.path) ? "clean" : "regular"
++    }
++    private static func instanceNumber(_ key: String) -> UInt32? {
++        guard key.hasPrefix("profile-"), let id = UInt32(key.dropFirst(8)), id > 0,
++              key == "profile-\(id)" else { return nil }
++        return id
++    }
++    static var profileTitle: String {
++        if clean { return "Clean Horizon" }
++        if let number = instanceNumber(activeKey) {
++            let label = try? String(contentsOf: profile.appendingPathComponent(".horizon-profile"), encoding: .utf8)
++            return label.map { String($0.prefix(64)) } ?? "Profile \(Int(number) + 1)"
++        }
++        return "Horizon"
++    }
++    static func select(_ key: String) throws {
++        guard key == "regular" || key == "clean" || instanceNumber(key) != nil else {
++            throw CocoaError(.fileWriteInvalidFileName)
++        }
++        try key.write(to: selection, atomically: true, encoding: .utf8)
+     }
+ 
+     static var saves: URL { profile.appendingPathComponent("saves") }
+diff --git a/packaging/ios/Launcher/Model/AccountStore.swift b/packaging/ios/Launcher/Model/AccountStore.swift
+index 8541d8ac72ec6b2a949f90c35808d57ff2d84cf3..9bb85c438a7efc95f8e011baf32652783899cd57 100644
+--- a/packaging/ios/Launcher/Model/AccountStore.swift
++++ b/packaging/ios/Launcher/Model/AccountStore.swift
+@@ -54,9 +54,11 @@ final class AccountStore: ObservableObject {
+     }
+ 
+     func prepareOfflineName() throws {
+-        if offline.active == nil {
+-            try offline.select(offline.names.first ?? "Player" + String(Int.random(in: 10000...99999)))
++        guard offline.active == nil else { return }
++        guard let saved = offline.names.first else {
++            throw LauncherError(message: "Open Accounts on Play and choose an offline player name first.")
+         }
++        try offline.select(saved)
+     }
+ 
+     init() {
+diff --git a/packaging/ios/Launcher/Model/AddonStore.swift b/packaging/ios/Launcher/Model/AddonStore.swift
+index 4db70b6e52211996853fcbe2f457bf11f656a83e..f991975fd9cba4e5e75e5b810adb1f25159a9a31 100644
+--- a/packaging/ios/Launcher/Model/AddonStore.swift
++++ b/packaging/ios/Launcher/Model/AddonStore.swift
+@@ -72,7 +72,7 @@ final class AddonStore: ObservableObject {
+     func isInstalled(_ id: String) -> Bool { installed.contains { $0.projectID == id } }
+ 
+     func install(_ hit: ModrinthHit) {
+-        guard tasks[hit.id] == nil, !isInstalled(hit.id) else { return }
++        guard !GameFolder.clean, tasks[hit.id] == nil, !isInstalled(hit.id) else { return }
+         let kind = hit.kind ?? self.kind
+         errors[hit.id] = nil
+         progress[hit.id] = 0
+@@ -97,6 +97,45 @@ final class AddonStore: ObservableObject {
+         }
+     }
+ 
++    func importLocal(_ source: URL, kind: AddonKind) async throws {
++        guard !GameFolder.clean else { throw LauncherError(message: "Choose a regular Horizon profile.") }
++        let folder = Self.folder(for: kind)
++        let filename = source.lastPathComponent
++        let fileExtension = source.pathExtension.lowercased()
++        if ["mrpack", "fmcpack", "hfmc", "sfmc", "fmczip"].contains(fileExtension) {
++            throw LauncherError(message: "Open instance archives in Library → Import and backup.")
++        }
++        guard !filename.hasPrefix("."), filename.utf8.count <= 200,
++              fileExtension == (kind == .mod ? "jar" : "zip") else {
++            throw LauncherError(message: kind == .mod ? "Choose a JAR with compatible game content." : "Choose a ZIP pack.")
++        }
++        let dest = folder.appendingPathComponent(filename)
++        try await Task.detached(priority: .userInitiated) {
++            let scoped = source.startAccessingSecurityScopedResource()
++            defer { if scoped { source.stopAccessingSecurityScopedResource() } }
++            let metadata = try source.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
++            guard metadata.isRegularFile == true, let size = metadata.fileSize,
++                  size > 0, size <= 1024 * 1024 * 1024 else {
++                throw LauncherError(message: "Choose a pack file of up to 1 GiB.")
++            }
++            let handle = try FileHandle(forReadingFrom: source)
++            defer { try? handle.close() }
++            guard try handle.read(upToCount: 4) == Data([0x50, 0x4b, 0x03, 0x04]) else {
++                throw LauncherError(message: "This file is not a ZIP archive.")
++            }
++            let files = FileManager.default
++            try files.createDirectory(at: folder, withIntermediateDirectories: true)
++            let staging = folder.appendingPathComponent(".horizon-import-" + UUID().uuidString)
++            defer { try? files.removeItem(at: staging) }
++            try files.copyItem(at: source, to: staging)
++            try files.moveItem(at: staging, to: dest)
++        }.value
++        installed.append(InstalledAddon(projectID: "local:\(kind.rawValue)/\(filename)", slug: "",
++                                        title: source.deletingPathExtension().lastPathComponent, kind: kind,
++                                        filename: filename, versionNumber: "Imported from Files", iconURL: nil))
++        saveIndex()
++    }
++
+     func cancel(_ id: String) {
+         tasks[id]?.cancel()
+     }
+@@ -111,10 +150,10 @@ final class AddonStore: ObservableObject {
+ 
+     /// Documents/<folder>, visible in the Files app under Horizon.
+     static func folder(for kind: AddonKind) -> URL {
+-        URL.documentsDirectory.appending(path: kind.folder)
++        GameFolder.profile.appending(path: kind.folder)
+     }
+ 
+-    private static var indexURL: URL { URL.documentsDirectory.appending(path: ".addons.json") }
++    private static var indexURL: URL { GameFolder.profile.appending(path: ".addons.json") }
+ 
+     private static func loadIndex() -> [InstalledAddon] {
+         guard let data = try? Data(contentsOf: indexURL),
+diff --git a/packaging/ios/Launcher/Model/LocalLooks.swift b/packaging/ios/Launcher/Model/LocalLooks.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..8c35288b161b650c9be75dde6946ea42015dc73c
+--- /dev/null
++++ b/packaging/ios/Launcher/Model/LocalLooks.swift
+@@ -0,0 +1,215 @@
++import Foundation
++import ImageIO
++import UIKit
++import UniformTypeIdentifiers
++
++enum LookKind: String, CaseIterable, Identifiable {
++    case skin, cape
++    var id: String { rawValue }
++    var label: String { rawValue.capitalized }
++}
++
++struct LookPreset: Decodable, Identifiable {
++    private final class Assets {}
++    let title: String
++    let cape: Bool
++    let png: Data
++    var id: String { title }
++
++    static let all: [Self] = {
++        guard let file = Bundle(for: Assets.self).url(forResource: "skin-catalog", withExtension: "json"),
++              let bytes = try? Data(contentsOf: file) else { return [] }
++        return (try? JSONDecoder().decode([Self].self, from: bytes)) ?? []
++    }()
++}
++
++struct LocalLooks {
++    static let maxPNG = 512 * 1024
++
++    static func home(for name: String) -> URL {
++        let key = name.lowercased().utf8.map { String(format: "%02x", $0) }.joined()
++        return GameFolder.profile.appendingPathComponent("looks").appendingPathComponent(key)
++    }
++
++    static func path(_ kind: LookKind, for name: String) -> URL {
++        home(for: name).appendingPathComponent(kind.rawValue + ".png")
++    }
++
++    static func checked(_ png: Data, kind: LookKind) throws -> CGImage {
++        guard png.count <= maxPNG,
++              let image = CGImageSourceCreateWithData(png as CFData, nil),
++              CGImageSourceGetType(image).map({ ($0 as String) == UTType.png.identifier }) == true,
++              let props = CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [CFString: Any],
++              let width = props[kCGImagePropertyPixelWidth] as? Int,
++              let height = props[kCGImagePropertyPixelHeight] as? Int else {
++            throw LauncherError(message: "Choose a PNG under 512 KiB.")
++        }
++        let valid = kind == .skin ? width == 64 && (height == 64 || height == 32)
++            : (width == 64 && height == 32) || (width == 22 && height == 17)
++        guard valid, let result = CGImageSourceCreateImageAtIndex(image, 0, nil) else {
++            throw LauncherError(message: kind == .skin ? "Skins must be 64 × 64 or 64 × 32." : "Capes must be 64 × 32 or 22 × 17.")
++        }
++        return result
++    }
++
++    static func wear(_ png: Data, kind: LookKind, for player: String) throws {
++        let image = try checked(png, kind: kind)
++        guard let data = UIImage(cgImage: image).pngData() else {
++            throw LauncherError(message: "Could not prepare the texture.")
++        }
++        let dest = path(kind, for: player)
++        try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
++        try data.write(to: dest, options: .atomic)
++    }
++
++    static func face(for name: String) -> UIImage? {
++        let file = path(.skin, for: name)
++        guard let input = try? FileHandle(forReadingFrom: file) else { return nil }
++        defer { try? input.close() }
++        guard let bytes = try? input.read(upToCount: maxPNG + 1),
++              let image = try? checked(bytes, kind: .skin) else { return nil }
++        return SkinHead.head(of: image)
++    }
++
++    static func slim(for name: String) -> Bool {
++        FileManager.default.fileExists(atPath: home(for: name).appendingPathComponent("slim").path)
++    }
++
++    static func setSlim(_ value: Bool, for name: String) throws {
++        let folder = home(for: name)
++        let flag = folder.appendingPathComponent("slim")
++        if value {
++            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
++            try Data().write(to: flag, options: .atomic)
++        } else if FileManager.default.fileExists(atPath: flag.path) {
++            try FileManager.default.removeItem(at: flag)
++        }
++    }
++}
++
++enum LookProvider: String, CaseIterable, Identifiable {
++    case minecraft = "Minecraft"
++    case ely = "Ely.by"
++    case laby = "Laby.net"
++    case tlauncher = "TLauncher"
++    var id: String { rawValue }
++}
++
++private final class LookRedirects: NSObject, URLSessionTaskDelegate {
++    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
++                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
++        completionHandler(nil)
++    }
++}
++
++enum PublicLooks {
++    private static func data(_ url: URL, limit: Int) async throws -> Data {
++        let config = URLSessionConfiguration.ephemeral
++        config.timeoutIntervalForRequest = 12
++        config.timeoutIntervalForResource = 18
++        config.httpCookieStorage = nil
++        let session = URLSession(configuration: config, delegate: LookRedirects(), delegateQueue: nil)
++        defer { session.finishTasksAndInvalidate() }
++        var request = URLRequest(url: url)
++        request.setValue("Horizon Offline", forHTTPHeaderField: "User-Agent")
++        let (stream, response) = try await session.bytes(for: request)
++        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
++            throw LauncherError(message: "That service returned no public texture.")
++        }
++        if response.expectedContentLength > Int64(limit) {
++            throw LauncherError(message: "The texture download is too large.")
++        }
++        var result = Data()
++        for try await byte in stream {
++            guard result.count < limit else { throw LauncherError(message: "The texture download is too large.") }
++            result.append(byte)
++        }
++        return result
++    }
++
++    private static func json(_ address: String) async throws -> [String: Any] {
++        guard let url = URL(string: address) else { throw LauncherError(message: "Invalid player name.") }
++        let bytes = try await data(url, limit: 256 * 1024)
++        guard let parsed = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
++            throw LauncherError(message: "Invalid profile from the skin service.")
++        }
++        return parsed
++    }
++
++    private static func texture(_ address: String, provider: LookProvider, kind: LookKind) -> URL? {
++        guard var url = URLComponents(string: address), ["http", "https"].contains(url.scheme ?? ""),
++              url.user == nil, url.password == nil, url.port == nil, url.query == nil, url.fragment == nil else { return nil }
++        let base: String
++        let suffix: String
++        switch url.host {
++        case "textures.minecraft.net" where provider != .tlauncher:
++            base = "/texture/"
++            suffix = ""
++        case "ely.by" where provider == .ely:
++            base = kind == .cape ? "/storage/cloaks/" : "/storage/skins/"
++            suffix = ".png"
++        case "auth.tlauncher.org" where provider == .tlauncher:
++            base = kind == .cape ? "/skin/fileservice/capes/" : "/skin/fileservice/skins/"
++            suffix = ".png"
++        default:
++            return nil
++        }
++        guard url.path.hasPrefix(base), url.path.hasSuffix(suffix) else { return nil }
++        let id = url.path.dropFirst(base.count).dropLast(suffix.count)
++        guard !id.isEmpty, id.utf8.allSatisfy({ byte in
++            (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte) || byte == 95 || byte == 45
++        }) else { return nil }
++        url.scheme = "https"
++        return url.url
++    }
++
++    static func fetch(_ raw: String, provider: LookProvider, kind: LookKind) async throws -> (Data, Bool) {
++        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
++        guard (1...16).contains(name.utf8.count), name.utf8.allSatisfy({ byte in
++            (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte) || byte == 95
++        }) else { throw LauncherError(message: "Enter a player name using letters, numbers or underscores.") }
++
++        let textures: [String: Any]
++        switch provider {
++        case .minecraft, .laby:
++            let address = provider == .minecraft ? "https://api.mojang.com/users/profiles/minecraft/\(name)"
++                : "https://laby.net/api/v2/user/\(name)/get-profile"
++            let profile = try await json(address)
++            let field = provider == .minecraft ? "id" : "uuid"
++            guard let id = (profile[field] as? String)?.replacingOccurrences(of: "-", with: ""),
++                  id.utf8.count == 32,
++                  id.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) else {
++                throw LauncherError(message: "This player has no public Minecraft profile.")
++            }
++            let session = try await json("https://sessionserver.mojang.com/session/minecraft/profile/\(id)")
++            guard let properties = session["properties"] as? [[String: Any]],
++                  let value = properties.first(where: { $0["name"] as? String == "textures" })?["value"] as? String,
++                  let bytes = Data(base64Encoded: value),
++                  let document = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
++                  let listed = document["textures"] as? [String: Any] else {
++                throw LauncherError(message: "This profile has no public textures.")
++            }
++            textures = listed
++        case .ely:
++            let original = "https://skinsystem.ely.by/textures/"
++            if let profile = try? await json(original + name) {
++                textures = profile
++            } else {
++                textures = (try? await json(original + name.lowercased())) ?? [:]
++            }
++            if textures["SKIN"] == nil && kind == .skin,
++               let fallback = URL(string: "https://skinsystem.ely.by/skins/\(name.lowercased()).png") {
++                return (try await data(fallback, limit: LocalLooks.maxPNG), false)
++            }
++        case .tlauncher:
++            textures = try await json("https://auth.tlauncher.org/skin/profile/texture/login/\(name)")
++        }
++        let slot = kind == .skin ? textures["SKIN"] : (textures["CAPE"] ?? textures["CLOAK"])
++        guard let part = slot as? [String: Any], let address = part["url"] as? String,
++              let url = texture(address, provider: provider, kind: kind) else {
++            throw LauncherError(message: "This player has no supported \(kind.rawValue) from \(provider.rawValue).")
++        }
++        let slim = (part["metadata"] as? [String: String])?["model"] == "slim"
++        return (try await data(url, limit: LocalLooks.maxPNG), slim)
++    }
++}
+diff --git a/packaging/ios/Launcher/Screens/AccountsView.swift b/packaging/ios/Launcher/Screens/AccountsView.swift
+index b7f155afa3555a5fff63c2b1ff655515078d0ef7..71382b8d807010975320dc5b2bb29fcea94bf0f8 100644
+--- a/packaging/ios/Launcher/Screens/AccountsView.swift
++++ b/packaging/ios/Launcher/Screens/AccountsView.swift
+@@ -5,6 +5,8 @@ import UIKit
+ struct PlayerHead: View {
+     let url: URL?
+     var size: CGFloat = 32
++    var name: String? = nil
++    @AppStorage("localLookRevision") private var lookRevision = 0
+     @State private var face: UIImage?
+ 
+     var body: some View {
+@@ -17,7 +19,15 @@ struct PlayerHead: View {
+         }
+         .frame(width: size, height: size)
+         .clipShape(RoundedRectangle(cornerRadius: size * 0.18))
+-        .task(id: url) { face = await Self.load(url) }
++        .task(id: "\(lookRevision)|\(name ?? "")|\(url?.absoluteString ?? "")") {
++            if let local = name.flatMap(LocalLooks.face) {
++                face = local
++            } else {
++                face = nil
++                let downloaded = await Self.load(url)
++                if !Task.isCancelled { face = downloaded }
++            }
++        }
+         .accessibilityHidden(true)
+     }
+ 
+@@ -42,6 +52,7 @@ struct PlayerHead: View {
+ struct OfflinePlayerHead: View {
+     let name: String?
+     let size: CGFloat
++    @AppStorage("localLookRevision") private var lookRevision = 0
+     @AppStorage("showPublicOfflineHeads") private var showPublicHeads = false
+     @StateObject private var head = SkinHead()
+ 
+@@ -53,7 +64,7 @@ struct OfflinePlayerHead: View {
+ 
+     var body: some View {
+         Group {
+-            if lookup != nil, let face = head.face {
++            if let face = name.flatMap(LocalLooks.face) ?? (lookup == nil ? nil : head.face) {
+                 Image(uiImage: face).resizable().interpolation(.none)
+             } else {
+                 Text(String((name ?? "?").prefix(1)).uppercased())
+@@ -64,7 +75,10 @@ struct OfflinePlayerHead: View {
+         }
+         .frame(width: size, height: size)
+         .clipShape(RoundedRectangle(cornerRadius: size * 0.18))
+-        .task(id: lookup) { await head.load(lookup) }
++        .task(id: "\(lookRevision):\(lookup ?? "")") {
++            let local = name.flatMap(LocalLooks.face)
++            await head.load(local == nil ? lookup : nil)
++        }
+         .accessibilityHidden(true)
+     }
+ }
+@@ -143,7 +157,7 @@ struct AccountsView: View {
+                     ForEach(accounts.accounts) { account in
+                         Button { accounts.selectedID = account.id } label: {
+                             HStack(spacing: 12) {
+-                                PlayerHead(url: account.skinURL, size: 36)
++                                PlayerHead(url: account.skinURL, size: 36, name: account.name)
+                                 Text(account.name).foregroundStyle(.primary)
+                                 Spacer()
+                                 if accounts.selected?.id == account.id {
+@@ -262,7 +276,7 @@ private struct SignInSheet: View {
+     private var done: some View {
+         VStack(spacing: 16) {
+             if let account = accounts.selected {
+-                PlayerHead(url: account.skinURL, size: 72)
++                PlayerHead(url: account.skinURL, size: 72, name: account.name)
+                 Text("Signed in as \(account.name)").font(.title3.bold())
+             }
+             Button("Done", action: close).launcherPrimaryButton().controlSize(.large)
+diff --git a/packaging/ios/Launcher/Screens/AddonDetailView.swift b/packaging/ios/Launcher/Screens/AddonDetailView.swift
+index c3950528bc9f4d0669e08efd201fe2f6dec81e63..1ac1c53979347f02045bd88e1cca10452b14ff25 100644
+--- a/packaging/ios/Launcher/Screens/AddonDetailView.swift
++++ b/packaging/ios/Launcher/Screens/AddonDetailView.swift
+@@ -1,4 +1,5 @@
+ import SwiftUI
++import UniformTypeIdentifiers
+ 
+ struct AddonDetailView: View {
+     @EnvironmentObject private var store: AddonStore
+@@ -114,9 +115,27 @@ struct AddonDetailView: View {
+ 
+ struct InstalledAddonsView: View {
+     @EnvironmentObject private var store: AddonStore
++    @State private var choosing = false
++    @State private var importing: AddonKind?
++    @State private var busy = false
++    @State private var problem: String?
+ 
+     var body: some View {
+         List {
++            Section {
++                Menu {
++                    ForEach(AddonKind.allCases) { kind in
++                        Button(kind.title) {
++                            importing = kind
++                            choosing = true
++                        }
++                    }
++                } label: { Label("Import from Files", systemImage: "square.and.arrow.down") }
++                .disabled(busy)
++                if busy { ProgressView("Importing…") }
++            } footer: {
++                Text("Use Library for world or instance archives. Horizon mods can import compatible Java data and assets.")
++            }
+             ForEach(AddonKind.allCases) { kind in
+                 let items = store.installed.filter { $0.kind == kind }
+                 if !items.isEmpty {
+@@ -139,12 +158,19 @@ struct InstalledAddonsView: View {
+                 }
+             }
+         }
+-        .overlay {
+-            if store.installed.isEmpty {
+-                ContentUnavailable("No add-ons yet", symbol: "tray",
+-                                   message: "Resource packs, shaders, data packs and mods you get show up here")
++        .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { result in
++            guard let kind = importing else { return }
++            Task {
++                busy = true
++                defer { busy = false }
++                do { try await store.importLocal(result.get(), kind: kind) }
++                catch { problem = error.localizedDescription }
+             }
+         }
++        .alert("Import add-on", isPresented: Binding(get: { problem != nil },
++                                                    set: { if !$0 { problem = nil } })) {
++            Button("OK", role: .cancel) {}
++        } message: { Text(problem ?? "") }
+         .navigationTitle("Installed")
+     }
+ }
+diff --git a/packaging/ios/Launcher/Screens/AddonsView.swift b/packaging/ios/Launcher/Screens/AddonsView.swift
+index 4fe16d590cfddd78b4e7ca384130f6a972434732..e9e931ff7e5fa7b46ca44b8c5edd7e4d30aa5325 100644
+--- a/packaging/ios/Launcher/Screens/AddonsView.swift
++++ b/packaging/ios/Launcher/Screens/AddonsView.swift
+@@ -5,6 +5,12 @@ struct AddonsView: View {
+ 
+     var body: some View {
+         NavigationStack {
++            if GameFolder.clean {
++                ContentUnavailable("Add-ons are off", symbol: "puzzlepiece.extension",
++                                   message: "Choose a regular profile from Game mode on Play to manage its add-ons.",
++                                   actionTitle: nil, action: nil)
++                    .navigationTitle("Add-ons")
++            } else {
+             List {
+                 Picker("Type", selection: $store.kind) {
+                     ForEach(AddonKind.allCases) { Text($0.shortTitle).tag($0) }
+@@ -51,6 +57,7 @@ struct AddonsView: View {
+                 await store.search()
+             }
+             .refreshable { await store.search() }
++            }
+         }
+     }
+ 
+diff --git a/packaging/ios/Launcher/Screens/InstanceTransferView.swift b/packaging/ios/Launcher/Screens/InstanceTransferView.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..34e79dee3cc961ff9a71a6d246ba738e39ad41de
+--- /dev/null
++++ b/packaging/ios/Launcher/Screens/InstanceTransferView.swift
+@@ -0,0 +1,124 @@
++import SwiftUI
++import UniformTypeIdentifiers
++
++struct NativeInstance: Identifiable {
++    var id: String { key }
++    let key: String
++    let name: String
++
++    @MainActor
++    static func list() async -> [Self] {
++        let reply = await LibraryRequest.send("profiles")
++        return (reply["profiles"] as? [[String: String]] ?? []).compactMap { item in
++            guard let key = item["key"], let name = item["name"] else { return nil }
++            return Self(key: key, name: name)
++        }
++    }
++}
++
++enum LibraryRequest {
++    @MainActor
++    static func send(_ action: String, with fields: [String: String] = [:]) async -> [String: Any] {
++        var request = fields
++        request["action"] = action
++        guard let encoded = try? JSONEncoder().encode(request) else {
++            return ["error": "Could not prepare the library request."]
++        }
++        return await Bridge.send("launcher-library " + String(decoding: encoded, as: UTF8.self),
++                                 responseTimeout: .seconds(1_800))
++    }
++}
++
++struct InstanceTransferView: View {
++    @Environment(\.dismiss) private var dismiss
++    @State private var selectingFile = false
++    @State private var busy = false
++    @State private var message: String?
++    @State private var problem: String?
++    @State private var backup: URL?
++    @State private var importedKey: String?
++
++    var body: some View {
++        NavigationStack {
++            List {
++                Section {
++                    Button { selectingFile = true } label: {
++                        Label("Import instance or world", systemImage: "square.and.arrow.down")
++                    }
++                    Menu {
++                        Button("Horizon (.hfmc)") {
++                            Task { await transfer("backup", with: ["name": GameFolder.profileTitle, "format": "horizon"]) }
++                        }
++                        Button("Sunrise (.sfmc)") {
++                            Task { await transfer("backup", with: ["name": GameFolder.profileTitle, "format": "sunrise"]) }
++                        }
++                    } label: {
++                        Label("Back up \(GameFolder.profileTitle)", systemImage: "externaldrive")
++                    }
++                    if let backup {
++                        ShareLink(item: backup) {
++                            Label("Share or save backup", systemImage: "square.and.arrow.up")
++                        }
++                    }
++                } footer: {
++                    Text("Import creates a separate profile. Backups include your worlds and player progress. Java modpacks go in the Java launcher.")
++                }
++                .disabled(busy)
++
++                if busy {
++                    ProgressView("Transferring…")
++                        .accessibilityLabel("Library transfer in progress")
++                }
++                if let message {
++                    Text(message)
++                    if let importedKey {
++                        Button("Use imported profile") {
++                            do {
++                                try GameFolder.select(importedKey)
++                                self.importedKey = nil
++                                self.message = "Close and reopen Horizon to load the imported profile."
++                            } catch { problem = error.localizedDescription }
++                        }
++                    }
++                }
++            }
++            .navigationTitle("Import and backup")
++            .navigationBarTitleDisplayMode(.inline)
++            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(busy) } }
++            .fileImporter(isPresented: $selectingFile, allowedContentTypes: [.data]) { result in
++                switch result {
++                case let .success(url):
++                    Task {
++                        let accessed = url.startAccessingSecurityScopedResource()
++                        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
++                        await transfer("import", with: ["path": url.path])
++                    }
++                case let .failure(error):
++                    problem = error.localizedDescription
++                }
++            }
++            .alert("Library transfer", isPresented: Binding(
++                get: { problem != nil }, set: { if !$0 { problem = nil } }
++            )) { Button("OK", role: .cancel) {} } message: { Text(problem ?? "") }
++            .interactiveDismissDisabled(busy)
++        }
++    }
++
++    @MainActor
++    private func transfer(_ action: String, with fields: [String: String]) async {
++        guard !busy else { return }
++        busy = true
++        problem = nil
++        message = nil
++        importedKey = nil
++        defer { busy = false }
++        let reply = await LibraryRequest.send(action, with: fields)
++        if let error = reply["error"] as? String {
++            problem = error
++            return
++        }
++        message = reply["message"] as? String
++        importedKey = reply["key"] as? String
++        if let path = reply["path"] as? String { backup = URL(fileURLWithPath: path) }
++    }
++}
+diff --git a/packaging/ios/Launcher/Screens/LibraryView.swift b/packaging/ios/Launcher/Screens/LibraryView.swift
+index 30b3850823a0b000f25c58cfb9bd6e88f63db1df..3c577a5e4a8c17baaa963719dcc65dec6cf0a8d7 100644
+--- a/packaging/ios/Launcher/Screens/LibraryView.swift
++++ b/packaging/ios/Launcher/Screens/LibraryView.swift
+@@ -6,6 +6,8 @@ struct LibraryView: View {
+     @EnvironmentObject private var accounts: AccountStore
+     @State private var servers = false
+     @State private var creating = false
++    @State private var transferring = false
++    @State private var showingFriends = false
+ 
+     var body: some View {
+         NavigationStack {
+@@ -15,16 +17,24 @@ struct LibraryView: View {
+                         Label(accounts.displayName, systemImage: "person.crop.circle")
+                             .lineLimit(1)
+                         Spacer()
+-                        Text(GameFolder.clean ? "Clean Horizon" : "Horizon")
++                        Text(GameFolder.profileTitle)
+                             .foregroundStyle(.secondary)
+                     }
++                    Button { transferring = true } label: {
++                        Label("Import and backup", systemImage: "arrow.up.arrow.down")
++                    }
++                    .disabled(link.launching != nil)
++                    Button { showingFriends = true } label: {
++                        Label("Local friends", systemImage: "person.2")
++                    }
++                    .disabled(link.launching != nil)
+                     Picker("Library", selection: $servers) {
+                         Text("Worlds").tag(false)
+                         Text("Servers").tag(true)
+                     }
+                     .pickerStyle(.segmented)
+                     .disabled(link.launching != nil)
+-                    if GameFolder.requestedClean != GameFolder.clean {
++                    if GameFolder.requestedKey != GameFolder.activeKey {
+                         Text("Reopen Horizon to switch profiles before launching a world.")
+                     } else if store.game?.installed != true || link.requestingGameFiles {
+                         Text("Finish setting up your game files in Play first.")
+@@ -52,6 +62,12 @@ struct LibraryView: View {
+                     }
+                 }
+             }
++            .sheet(isPresented: $transferring, onDismiss: { Task { await reload() } }) {
++                InstanceTransferView()
++            }
++            .sheet(isPresented: $showingFriends) {
++                NavigationStack { LocalFriendsView() }
++            }
+             .sheet(isPresented: $creating) {
+                 NewWorldSheet { settings in
+                     creating = false
+diff --git a/packaging/ios/Launcher/Screens/LocalFriendsView.swift b/packaging/ios/Launcher/Screens/LocalFriendsView.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..4558976719b1d98eb2ba26af0dc1c489624213ab
+--- /dev/null
++++ b/packaging/ios/Launcher/Screens/LocalFriendsView.swift
+@@ -0,0 +1,104 @@
++import SwiftUI
++
++struct LocalFriendsView: View {
++    struct Friend: Decodable, Identifiable {
++        let index: Int
++        let name: String
++        let address: String
++        var id: Int { index }
++    }
++
++    @EnvironmentObject private var link: GameLink
++    @Environment(\.dismiss) private var dismiss
++    @State private var friends: [Friend] = []
++    @State private var name = ""
++    @State private var address = ""
++    @State private var working = false
++    @State private var problem: String?
++
++    var body: some View {
++        List {
++            Section {
++                TextField("Friend's name", text: $name)
++                TextField("Server address (optional)", text: $address)
++                    .keyboardType(.URL)
++                    .textInputAutocapitalization(.never)
++                    .autocorrectionDisabled()
++                Button("Save friend") {
++                    Task {
++                        if await update("save-friend", ["name": name, "address": address]) {
++                            name = ""
++                            address = ""
++                        }
++                    }
++                }
++                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
++            } footer: {
++                Text("Names and server addresses are stored with this game profile.")
++            }
++            Section("Saved friends") {
++                if friends.isEmpty { Text("Add a name to start your list.").foregroundStyle(.secondary) }
++                ForEach(friends) { friend in
++                    Button {
++                        if friend.address.isEmpty {
++                            name = friend.name
++                            address = ""
++                        } else {
++                            dismiss()
++                            Task { await link.join(friend.address) }
++                        }
++                    } label: {
++                        HStack {
++                            VStack(alignment: .leading) {
++                                Text(friend.name)
++                                Text(friend.address.isEmpty ? "Add a server address" : friend.address)
++                                    .font(.caption).foregroundStyle(.secondary)
++                            }
++                            Spacer()
++                            Image(systemName: friend.address.isEmpty ? "pencil" : "arrow.right")
++                                .accessibilityHidden(true)
++                        }
++                    }
++                    .swipeActions {
++                        Button("Remove", role: .destructive) {
++                            Task { _ = await update("remove-friend", ["index": String(friend.index)]) }
++                        }
++                    }
++                    .contextMenu {
++                        Button("Edit") {
++                            name = friend.name
++                            address = friend.address
++                        }
++                    }
++                }
++            }
++        }
++        .navigationTitle("Local friends")
++        .disabled(working)
++        .task { _ = await update("friends") }
++        .alert("Local friends", isPresented: Binding(get: { problem != nil },
++                                                      set: { if !$0 { problem = nil } })) {
++            Button("OK", role: .cancel) {}
++        } message: { Text(problem ?? "") }
++    }
++
++    @MainActor
++    private func update(_ action: String, _ fields: [String: String] = [:]) async -> Bool {
++        guard !working else { return false }
++        working = true
++        defer { working = false }
++        let reply = await LibraryRequest.send(action, with: fields)
++        if let error = reply["error"] as? String {
++            problem = error
++            return false
++        }
++        guard let list = reply["friends"],
++              let data = try? JSONSerialization.data(withJSONObject: list),
++              let records = try? JSONDecoder().decode([Friend].self, from: data) else {
++            problem = "Could not read the saved friends."
++            return false
++        }
++        friends = records
++        return true
++    }
++}
+diff --git a/packaging/ios/Launcher/Screens/LooksView.swift b/packaging/ios/Launcher/Screens/LooksView.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..93efbb39f04c4338aac8cff0c16a2163fa4fde8b
+--- /dev/null
++++ b/packaging/ios/Launcher/Screens/LooksView.swift
+@@ -0,0 +1,125 @@
++import SwiftUI
++import UniformTypeIdentifiers
++
++struct LooksView: View {
++    @EnvironmentObject private var accounts: AccountStore
++    @AppStorage("localLookRevision") private var revision = 0
++    @State private var kind = LookKind.skin
++    @State private var provider = LookProvider.minecraft
++    @State private var sourceName = ""
++    @State private var choosing = false
++    @State private var busy = false
++    @State private var status: String?
++
++    var body: some View {
++        Group {
++            if let player = accounts.selected?.name ?? accounts.offline.active {
++                library(for: player)
++            } else {
++                ContentUnavailable("Choose a player", symbol: "person.crop.circle",
++                                   message: "Select a name in Accounts to manage its local appearance.")
++            }
++        }
++        .navigationTitle("Skins and capes")
++    }
++
++    private func library(for player: String) -> some View {
++        List {
++            Section {
++                HStack {
++                    OfflinePlayerHead(name: player, size: 40)
++                    VStack(alignment: .leading) {
++                        Text(player).font(.headline)
++                        Text("Local appearance").foregroundStyle(.secondary)
++                    }
++                }
++                Picker("Texture", selection: $kind) {
++                    ForEach(LookKind.allCases) { Text($0.label).tag($0) }
++                }
++                .pickerStyle(.segmented)
++
++                if kind == .skin {
++                    Toggle("Slim arms", isOn: Binding(get: { LocalLooks.slim(for: player) }, set: { value in
++                        do { try LocalLooks.setSlim(value, for: player); revision += 1 }
++                        catch { status = error.localizedDescription }
++                    }))
++                }
++                Button("Import PNG") { choosing = true }
++                Button("Use default \(kind.rawValue)") {
++                    let file = LocalLooks.path(kind, for: player)
++                    do {
++                        if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
++                        revision += 1
++                        status = "Default \(kind.rawValue) selected."
++                    } catch { status = error.localizedDescription }
++                }
++            } footer: {
++                Text("Your selection appears for you in Horizon. Other players see the appearance their client or server supplies.")
++            }
++
++            Section("Find a public \(kind.rawValue)") {
++                Picker("Source", selection: $provider) {
++                    ForEach(LookProvider.allCases) { Text($0.rawValue).tag($0) }
++                }
++                TextField("Player name", text: $sourceName).autocapitalization(.none).autocorrectionDisabled()
++                Button("Fetch and equip") {
++                    let selectedKind = kind
++                    let selectedProvider = provider
++                    let name = sourceName.isEmpty ? player : sourceName
++                    Task {
++                        busy = true
++                        defer { busy = false }
++                        do {
++                            let (data, slim) = try await PublicLooks.fetch(name, provider: selectedProvider, kind: selectedKind)
++                            try LocalLooks.wear(data, kind: selectedKind, for: player)
++                            if selectedKind == .skin { try LocalLooks.setSlim(slim, for: player) }
++                            revision += 1
++                            status = "Equipped the \(selectedKind.rawValue) from \(selectedProvider.rawValue)."
++                        } catch { status = error.localizedDescription }
++                    }
++                }
++                .disabled(busy)
++                if busy { ProgressView("Looking up texture…") }
++            }
++
++            Section(kind == .skin ? "Skin catalog" : "Cape catalog") {
++                ForEach(LookPreset.all.filter { $0.cape == (kind == .cape) }) { preset in
++                    Button {
++                        equip(preset.png, kind: kind, for: player, label: preset.title)
++                    } label: {
++                        HStack {
++                            if let art = UIImage(data: preset.png),
++                               let preview = preset.cape ? art : art.cgImage.flatMap(SkinHead.head) {
++                                Image(uiImage: preview).resizable().interpolation(.none)
++                                    .scaledToFit().frame(width: 32, height: 32).accessibilityHidden(true)
++                            }
++                            Text(preset.title)
++                        }
++                    }
++                }
++            }
++        }
++        .fileImporter(isPresented: $choosing, allowedContentTypes: [.png]) { result in
++            do {
++                let url = try result.get()
++                let scoped = url.startAccessingSecurityScopedResource()
++                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
++                let file = try FileHandle(forReadingFrom: url)
++                defer { try? file.close() }
++                equip(try file.read(upToCount: LocalLooks.maxPNG + 1) ?? Data(), kind: kind,
++                      for: player, label: url.deletingPathExtension().lastPathComponent)
++            } catch { status = error.localizedDescription }
++        }
++        .alert("Appearance", isPresented: Binding(get: { status != nil }, set: { if !$0 { status = nil } })) {
++            Button("OK", role: .cancel) {}
++        } message: { Text(status ?? "") }
++    }
++
++    private func equip(_ png: Data, kind: LookKind, for player: String, label: String) {
++        do {
++            try LocalLooks.wear(png, kind: kind, for: player)
++            revision += 1
++            status = "Equipped \(label)."
++        } catch { status = error.localizedDescription }
++    }
++}
+diff --git a/packaging/ios/Launcher/Screens/PlayView.swift b/packaging/ios/Launcher/Screens/PlayView.swift
+index 1de63c6d613b79ee477b7e81d93d5fe3641e66f5..c344eadffbe1c10523a0aee738885259f6653d11 100644
+--- a/packaging/ios/Launcher/Screens/PlayView.swift
++++ b/packaging/ios/Launcher/Screens/PlayView.swift
+@@ -8,7 +8,7 @@ struct PlayView: View {
+     @State private var showAccounts = false
+     @State private var showModes = false
+     @State private var importing = false
+-    @State private var requestedClean = GameFolder.requestedClean
++    @State private var requestedProfile = GameFolder.requestedKey
+ 
+     var body: some View {
+         NavigationStack {
+@@ -22,7 +22,7 @@ struct PlayView: View {
+                         Task { await store.load() }
+                     }
+                 case .loaded:
+-                    if requestedClean != GameFolder.clean {
++                    if requestedProfile != GameFolder.activeKey {
+                         ContentUnavailable("Restart to switch profiles", symbol: "arrow.clockwise",
+                                            message: "Close Horizon in the app switcher, then reopen it. Your worlds and add-ons are kept.",
+                                            actionTitle: "Change selection") { showModes = true }
+@@ -45,8 +45,9 @@ struct PlayView: View {
+                 case let .failure(error): store.launchError = error.localizedDescription
+                 }
+             }
++            .onAppear { requestedProfile = GameFolder.requestedKey }
+             .sheet(isPresented: $showModes) {
+-                VanillaView(requestedClean: $requestedClean)
++                VanillaView(requestedProfile: $requestedProfile)
+             }
+             .sheet(isPresented: $showAccounts) {
+                 NavigationStack {
+@@ -63,7 +64,7 @@ struct PlayView: View {
+         Button { showAccounts = true } label: {
+             HStack(spacing: 8) {
+                 if let account = accounts.selected {
+-                    PlayerHead(url: account.skinURL, size: 22)
++                    PlayerHead(url: account.skinURL, size: 22, name: account.name)
+                     Text(account.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                 } else {
+                     OfflinePlayerHead(name: accounts.offline.active, size: 22).id(accounts.offline.active)
+@@ -77,11 +78,12 @@ struct PlayView: View {
+ }
+ 
+ private struct VanillaView: View {
+-    @Binding var requestedClean: Bool
++    @Binding var requestedProfile: String
+     @Environment(\.dismiss) private var dismiss
+     @AppStorage("vanilla.release") private var previous = ""
+     @State private var missing: String?
+     @State private var failure: String?
++    @State private var instances: [NativeInstance] = []
+ 
+     private final class Resources {}
+     private static let releases: [String] = {
+@@ -94,12 +96,15 @@ private struct VanillaView: View {
+         NavigationStack {
+             List {
+                 Section {
+-                    profile(false, "Horizon", "Your usual worlds and add-ons")
+-                    profile(true, "Clean Horizon", "Separate worlds with add-ons off")
++                    profile("regular", "Horizon", "Your usual worlds and add-ons")
++                    profile("clean", "Clean Horizon", "Separate worlds with add-ons off")
++                    ForEach(instances) { instance in
++                        profile(instance.key, instance.name, "Separate worlds, settings and packs")
++                    }
+                 } header: {
+                     Text("Native profiles")
+                 } footer: {
+-                    Text(requestedClean == GameFolder.clean
++                    Text(requestedProfile == GameFolder.activeKey
+                          ? "Switching profiles requires reopening Horizon."
+                          : "Close Horizon in the app switcher and reopen it to apply your choice.")
+                 }
+@@ -125,6 +130,7 @@ private struct VanillaView: View {
+                     Text("Choose a version to open the Vanilla companion included with Horizon. Java needs JIT. Use an offline name for installed versions. Each version keeps separate worlds.")
+                 }
+             }
++            .task { instances = await NativeInstance.list() }
+             .navigationTitle("Game mode")
+             .navigationBarTitleDisplayMode(.inline)
+             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+@@ -145,12 +151,12 @@ private struct VanillaView: View {
+         }
+     }
+ 
+-    private func profile(_ clean: Bool, _ title: String, _ detail: String) -> some View {
++    private func profile(_ key: String, _ title: String, _ detail: String) -> some View {
+         Button {
+             do {
+-                try GameFolder.selectClean(clean)
+-                requestedClean = clean
+-                if clean == GameFolder.clean { dismiss() }
++                try GameFolder.select(key)
++                requestedProfile = key
++                if key == GameFolder.activeKey { dismiss() }
+             } catch { failure = error.localizedDescription }
+         } label: {
+             HStack {
+@@ -159,10 +165,10 @@ private struct VanillaView: View {
+                     Text(detail).font(.caption).foregroundStyle(.secondary)
+                 }
+                 Spacer()
+-                if requestedClean == clean { Image(systemName: "checkmark") }
++                if requestedProfile == key { Image(systemName: "checkmark") }
+             }
+         }
+-        .accessibilityAddTraits(requestedClean == clean ? .isSelected : [])
++        .accessibilityAddTraits(requestedProfile == key ? .isSelected : [])
+     }
+ 
+     private func openJava(_ id: String) {
+@@ -266,7 +272,7 @@ private struct Hero: View {
+                     .font(.subheadline.weight(.semibold))
+                     .padding(.horizontal, 12).padding(.vertical, 6)
+                     .launcherGlassInteractive()
+-                Text(GameFolder.clean ? "Clean Horizon" : "Horizon")
++                Text(GameFolder.profileTitle)
+                     .lineLimit(1).minimumScaleFactor(0.55)
+                     .font(.system(size: 56, weight: .bold, design: .rounded))
+                     .tracking(-1.2)
+diff --git a/packaging/ios/Launcher/Screens/SettingsView.swift b/packaging/ios/Launcher/Screens/SettingsView.swift
+index ff87cb4f08e409b420c543af2660a54613732b4d..e9c89d48f6e8d07329d20a896224e22a7b2a8e17 100644
+--- a/packaging/ios/Launcher/Screens/SettingsView.swift
++++ b/packaging/ios/Launcher/Screens/SettingsView.swift
+@@ -26,6 +26,12 @@ struct SettingsView: View {
+                     }
+                 }
+ 
++                Section {
++                    NavigationLink { LooksView() } label: {
++                        Label("Skins and capes", systemImage: "person.crop.square")
++                    }
++                }
++
+                 Section {
+                     Picker("Frame Rate", selection: $store.settings.frameRate) {
+                         Text("30 fps").tag(30)
+diff --git a/packaging/ios/Launcher/SkinHead.swift b/packaging/ios/Launcher/SkinHead.swift
+index 7a842261896059f92e360ff360425e24e732686a..8867a03fa3f6fad1974cc0c390c0d034014f0fda 100644
+--- a/packaging/ios/Launcher/SkinHead.swift
++++ b/packaging/ios/Launcher/SkinHead.swift
+@@ -1,3 +1,4 @@
++import Combine
+ import UIKit
+ 
+ /// The face of the skin that belongs to a name: the Minecraft account with that name (Mojang's profile
+@@ -38,37 +39,13 @@ final class SkinHead: ObservableObject {
+     }
+ 
+     private static func fetch(_ name: String) async -> UIImage? {
+-        guard let escaped = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+-              let profile = await json("https://api.mojang.com/users/profiles/minecraft/\(escaped)"),
+-              let id = profile["id"] as? String,
+-              let session = await json("https://sessionserver.mojang.com/session/minecraft/profile/\(id)"),
+-              let properties = session["properties"] as? [[String: Any]],
+-              let value = properties.first(where: { $0["name"] as? String == "textures" })?["value"] as? String,
+-              let decoded = Data(base64Encoded: value),
+-              let payload = (try? JSONSerialization.jsonObject(with: decoded)) as? [String: Any],
+-              let skin = ((payload["textures"] as? [String: Any])?["SKIN"] as? [String: Any])?["url"] as? String,
+-              // textures.minecraft.net serves both; App Transport Security wants https.
+-              let url = URL(string: skin.replacingOccurrences(of: "http://", with: "https://")),
+-              let downloaded = try? await URLSession.shared.data(from: url),
+-              let image = UIImage(data: downloaded.0)?.cgImage
+-        else {
+-            return nil
+-        }
++        guard let (png, _) = try? await PublicLooks.fetch(name, provider: .minecraft, kind: .skin),
++              let image = try? LocalLooks.checked(png, kind: .skin) else { return nil }
+         return head(of: image)
+     }
+ 
+-    private static func json(_ address: String) async -> [String: Any]? {
+-        guard let url = URL(string: address),
+-              let result = try? await URLSession.shared.data(from: url),
+-              (result.1 as? HTTPURLResponse)?.statusCode == 200
+-        else {
+-            return nil
+-        }
+-        return (try? JSONSerialization.jsonObject(with: result.0)) as? [String: Any]
+-    }
+-
+     /// The face (8, 8) and the hat over it (40, 8), each 8x8 on a 64-wide skin (scaled for a larger one).
+-    private static func head(of skin: CGImage) -> UIImage? {
++    static func head(of skin: CGImage) -> UIImage? {
+         let unit = CGFloat(skin.width) / 64
+         let side = 8 * unit
+         guard unit >= 1,
+diff --git a/packaging/ios/Launcher/TouchControls.swift b/packaging/ios/Launcher/TouchControls.swift
+index 8648752ee0a1fec9af5b7a139c8c1edf10fe60f4..d96fc816ab17114738bef993b785b7b969e9e3eb 100644
+--- a/packaging/ios/Launcher/TouchControls.swift
++++ b/packaging/ios/Launcher/TouchControls.swift
+@@ -424,6 +424,8 @@ struct TouchControlsSettings: View {
+                 if !MotionAim.shared.available {
+                     Text("Motion sensors unavailable on this device.").font(.footnote)
+                 } else if motionAim {
++                    Text("Aim by tilting the device while the game is in focus.")
++                        .font(.footnote).foregroundStyle(.secondary)
+                     Text("Sensitivity \(Int((motionGain * 100).rounded()))%")
+                         .font(.subheadline).monospacedDigit()
+                     Slider(value: $motionGain, in: 0.1...3.0, step: 0.05)

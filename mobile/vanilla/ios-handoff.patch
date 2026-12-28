@@ -1,0 +1,24 @@
+diff --git a/Natives/LauncherMenuViewController.m b/Natives/LauncherMenuViewController.m
+index a377a15f4299808fbbd4778a760261b7da029849..c9da43ec6eec00e8d4076b0103b629593449ddf8 100644
+--- a/Natives/LauncherMenuViewController.m
++++ b/Natives/LauncherMenuViewController.m
+@@ -67,7 +67,18 @@
+     [self.options addObject:(id)[LauncherMenuCustomItem title:@"Open Horizon" imageName:@"AppLogo" action:^{
+         NSURL *home = [NSURL URLWithString:@"horizonoffline://home"];
+         [UIApplication.sharedApplication openURL:home options:@{} completionHandler:^(BOOL opened) {
+-            if (!opened) showDialog(@"Horizon Mobile", @"Install and sign Horizon-Mobile-iOS-unsigned.ipa from Install-Horizon-iOS.zip. This app runs Vanilla Java.");
++            if (opened) return;
++            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Install Horizon Mobile"
++                message:@"Install and sign the native Horizon IPA from Install-Horizon-iOS.zip."
++                preferredStyle:UIAlertControllerStyleAlert];
++            [alert addAction:[UIAlertAction actionWithTitle:@"View releases" style:UIAlertActionStyleDefault
++                handler:^(UIAlertAction *action) {
++                    NSURL *release = [NSURL URLWithString:@"https://github.com/mxsynry/cracked-horizon/releases"];
++                    [UIApplication.sharedApplication openURL:release options:@{} completionHandler:nil];
++                }]];
++            [alert addAction:[UIAlertAction actionWithTitle:localize(@"Cancel", nil)
++                style:UIAlertActionStyleCancel handler:nil]];
++            [self presentViewController:alert animated:YES completion:nil];
+         }];
+     }]];
+     if (realUIIdiom != UIUserInterfaceIdiomTV) {

@@ -29,6 +29,12 @@
         "from": [
           "Horizon Offline release selection and Vanilla companion discovery"
         ]
+      },
+      {
+        "file": "android/parity.patch",
+        "from": [
+          "Horizon Offline mobile library, profile and launcher integration"
+        ]
       }
     ],
     "catalog": "crates/horizon-client/src/android/vanilla-releases.txt",
@@ -67,6 +73,12 @@
         "from": [
           "Horizon Offline profiles, native library, updates and game file import"
         ]
+      },
+      {
+        "file": "ios/parity.patch",
+        "from": [
+          "Horizon Offline mobile library, profile and launcher integration"
+        ]
       }
     ],
     "catalog": "packaging/ios/Launcher/vanilla-releases.txt"
@@ -87,6 +99,12 @@
         "file": "vanilla/android-profiles.patch",
         "from": [
           "Horizon Offline local players and return to Horizon on Android"
+        ]
+      },
+      {
+        "file": "vanilla/android-handoff.patch",
+        "from": [
+          "Horizon Offline mobile library, profile and launcher integration"
         ]
       }
     ],
@@ -109,6 +127,12 @@
         "from": [
           "Horizon Offline local players and return to Horizon on iOS"
         ]
+      },
+      {
+        "file": "vanilla/ios-handoff.patch",
+        "from": [
+          "Horizon Offline mobile library, profile and launcher integration"
+        ]
       }
     ],
     "catalog": "Natives/resources/vanilla-releases.txt"
@@ -117,6 +141,7 @@
     "repository": "horizon-rust/horizon",
     "revision": "0dcc114b8d4c29d5f7a3ce398f6ee67eabe93674",
     "artifact": "Horizon-Starling-Android-arm64",
+    "catalog": "crates/horizon-client/src/ha_launcher/vanilla-releases.txt",
     "overlay": {
       "repository": "starling-client/starling",
       "revision": "97dd36553a67cbd7af3038603464f7725b9efaa0",
@@ -130,6 +155,12 @@
         "file": "starling/engine.patch",
         "from": [
           "Starling Android integration for Horizon Offline"
+        ]
+      },
+      {
+        "file": "starling/parity.patch",
+        "from": [
+          "Horizon Offline mobile library, profile and launcher integration"
         ]
       }
     ],

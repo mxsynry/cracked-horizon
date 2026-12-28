@@ -276,6 +276,36 @@ jobs:
     secrets:
       ANDROID_DEV_KEYSTORE_BASE64: ${{ github.event_name != 'pull_request' && secrets.ANDROID_DEV_KEYSTORE_BASE64 || '' }}
 
+  release-status:
+    name: Release build status
+    needs: [build, mobile]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Summarize package readiness
+        env:
+          DESKTOP_RESULT: ${{ needs.build.result }}
+          MOBILE_RESULT: ${{ needs.mobile.result }}
+          DRAFT_REQUESTED: ${{ (github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.draft_release))) || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/launcher-v')) }}
+        run: |
+          {
+            echo '## Release build'
+            echo
+            echo "| Package set | Result |"
+            echo "| --- | --- |"
+            echo "| Desktop | $DESKTOP_RESULT |"
+            echo "| Mobile | $MOBILE_RESULT |"
+            echo
+            if [[ "$DRAFT_REQUESTED" != true ]]; then
+              echo 'This run builds artifacts. Drafts are enabled on main or a launcher release tag.'
+            elif [[ "$DESKTOP_RESULT" != success || "$MOBILE_RESULT" != success ]]; then
+              echo 'The draft needs both package sets. Successful individual artifacts are available from this run.'
+            else
+              echo 'The draft release job verifies all archives and checksums.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
   release:
     name: Draft launcher release
     if: >-

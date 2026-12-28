@@ -1,0 +1,1833 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 28239f769454fed66badb36630bb10d25e60f520..7dc4ff138b651cc4ab3a4089d6e4c0137ac342a4 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2458,6 +2458,7 @@ name = "horizon-client"
+ version = "0.1.0"
+ dependencies = [
+  "ab_glyph",
++ "base64 0.22.1",
+  "bytemuck",
+  "cap-fs-ext",
+  "cap-std",
+@@ -2581,6 +2582,7 @@ name = "horizon-client-lib"
+ version = "0.1.0"
+ dependencies = [
+  "ab_glyph",
++ "base64 0.22.1",
+  "bytemuck",
+  "cap-fs-ext",
+  "cap-std",
+@@ -2651,6 +2653,7 @@ dependencies = [
+  "tempfile",
+  "unicode-bidi",
+  "ureq",
++ "url",
+  "wgpu",
+  "windows-sys 0.61.2",
+  "winit",
+diff --git a/crates/horizon-client-lib/Cargo.toml b/crates/horizon-client-lib/Cargo.toml
+index b114e725b881ec0db69cc8dba9d04f15ea4d58e3..c272f99b871348b0da777f4c89c1f3d85284ba80 100644
+--- a/crates/horizon-client-lib/Cargo.toml
++++ b/crates/horizon-client-lib/Cargo.toml
+@@ -16,6 +16,8 @@ horizon-game-discovery = { path = "../horizon-game-discovery" }
+ path = "../horizon-client/src/client_lib.rs"
+ 
+ [dependencies]
++url = "2"
++base64 = "0.22"
+ # The design system's palette and type scale (android_control_theme.rs).
+ horizon-theme = { path = "../horizon-theme" }
+ horizon-guest-stack = { path = "../horizon-guest-stack" }
+diff --git a/crates/horizon-client/Cargo.toml b/crates/horizon-client/Cargo.toml
+index 5493c472dc29ab3a3b0522d836229056b1cde7b3..97d1bcafb8d0e7c32573578576885809a2875679 100644
+--- a/crates/horizon-client/Cargo.toml
++++ b/crates/horizon-client/Cargo.toml
+@@ -106,6 +106,7 @@ cap-fs-ext = "3"
+ rustix = { version = "1.1.6", default-features = false, features = ["std", "time", "process", "fs"] }
+ 
+ [target.'cfg(target_os = "android")'.dependencies]
++base64 = "0.22"
+ # The NativeActivity glue (android-activity) and the calls into the activity (android.rs): the
+ # file manager, the file picker, the clipboard (cpal's version of jni).
+ winit = { version = "0.30.13", features = ["android-native-activity"] }
+diff --git a/crates/horizon-client/src/android.rs b/crates/horizon-client/src/android.rs
+index a6b4b968661845a5ab22e8e735ea95e05b49f8d6..395660279a7fda7999e7d5fa35024ceac3a84b81 100644
+--- a/crates/horizon-client/src/android.rs
++++ b/crates/horizon-client/src/android.rs
+@@ -1565,7 +1565,12 @@ pub fn main(
+     {
+         hide_from_gallery(&home);
+     }
+-    let (args, env) = command_line(&private);
++    let (mut args, env) = command_line(&private);
++    if in_game {
++        if let Some(address) = crate::ha_launcher::take_join(&private) {
++            args.extend(["--server".into(), address]);
++        }
++    }
+     // SAFETY: no other thread of ours runs yet; the game reads these from its threads afterwards.
+     unsafe {
+         std::env::set_var("HORIZON_HOME", &home);
+diff --git a/crates/horizon-client/src/game/starling/update_offer.rs b/crates/horizon-client/src/game/starling/update_offer.rs
+index 1c34d09b305b4a26946c1a09e244619ac5539944..4e8a65d13c3c120155ba863e2bbea60843435500 100644
+--- a/crates/horizon-client/src/game/starling/update_offer.rs
++++ b/crates/horizon-client/src/game/starling/update_offer.rs
+@@ -1,12 +1,5 @@
+ // game-module-cfg: target_os = "android"
+-//! Android: the prompt, over the title screen, when GitHub has a newer Starling release than this
+-//! one: the newest of the organisation's repository and Starling's own (starling_releases, which
+-//! also keeps Horizon Android's releases and preview builds out). Update downloads its APK and
+-//! hands it to Android's installer, which asks the player (and, the first time, to allow
+-//! installing from Starling) and offers to open the game again once it is in; Tomorrow asks again
+-//! in a day; No, at the next start. Only a release asks: a test build is signed with another key,
+-//! and the release could not install over it (`STARLING_UPDATE_TEST=<version>` makes one ask as
+-//! that version, to try the prompt).
++//! Prompts for a newer signed Horizon Offline Starling APK on Android.
+ use super::Game;
+ use horizon_client::{
+     hud::HudBatch,
+@@ -82,21 +75,10 @@ fn latest(url: &str, current: &str) -> Result<serde_json::Value, String> {
+     serde_json::from_str(&text).map_err(|e| e.to_string())
+ }
+ 
+-/// The newest Starling release on GitHub, when it is newer than `current` and has its APK: every
+-/// repository asked, an error only when none answered.
++/// Look for a newer public Horizon Offline build of this same app.
+ fn check(current: &str) -> Result<Option<Release>, String> {
+-    let mut found = Vec::new();
+-    let mut errors = Vec::new();
+-    for repository in releases::REPOSITORIES {
+-        match latest(&releases::latest_url(repository), current) {
+-            Ok(release) => found.extend(releases::update_in(&release, current)),
+-            Err(e) => errors.push(format!("{repository}: {e}")),
+-        }
+-    }
+-    if errors.len() == releases::REPOSITORIES.len() {
+-        return Err(errors.join("; "));
+-    }
+-    Ok(releases::newest(found))
++    let manifest = latest(&releases::releases_url(), current)?;
++    Ok(releases::update_in(&manifest, current))
+ }
+ 
+ /// The release's APK into files/updates/, checked; its name there.
+@@ -221,7 +203,7 @@ impl Game<'_> {
+         {
+             offer.stage = Some(match result {
+                 Ok(name) if crate::android::install_update(&name) => Stage::Installing,
+-                Ok(_) => Stage::Failed("Android has no installer that takes the update.".into()),
++                Ok(_) => Stage::Failed("Android could not use this update. Install a build with the same signing identity. Back up worlds before changing packages.".into()),
+                 Err(e) => Stage::Failed(e),
+             });
+         }
+@@ -443,7 +425,7 @@ impl Game<'_> {
+                     && !crate::android::install_update(&release.name)
+                 {
+                     offer.stage = Some(Stage::Failed(
+-                        "Android has no installer that takes the update.".into(),
++                        "Android could not use this update. Install a build with the same signing identity. Back up worlds before changing packages.".into(),
+                     ));
+                 }
+             }
+diff --git a/crates/horizon-client/src/ha_launcher/catalog.rs b/crates/horizon-client/src/ha_launcher/catalog.rs
+index ab5aa5fa7ea24b49faa22377c80a8ae31041793b..47feaebfa2ecf31b1f85717c46a495db3a4c12db 100644
+--- a/crates/horizon-client/src/ha_launcher/catalog.rs
++++ b/crates/horizon-client/src/ha_launcher/catalog.rs
+@@ -89,6 +89,7 @@ pub struct Config {
+     pub onboarding: OnboardingState,
+     pub proxy: Option<String>,
+     pub name: String,
++    pub offline_names: Vec<String>,
+     pub server: String,
+     #[serde(skip)]
+     pub microsoft_client_id: String,
+@@ -253,6 +254,7 @@ impl Config {
+             .unwrap_or_default();
+         config.device.migrate_missing(&value, &legacy);
+         config.name = truncate_player_name(&config.name);
++        config.remember_offline();
+         config.theme.sanitize();
+         crate::ha_launcher::client::ui_theme::set_active_theme(config.theme.resolve());
+         crate::ha_launcher::client::ui_theme::motion::set_reduced_motion(
+@@ -286,6 +288,20 @@ impl Config {
+         // Legacy modpack selections are ignored; their files remain untouched.
+         self.profile_home(home)
+     }
++    pub fn remember_offline(&mut self) {
++        if self.name.trim().is_empty() {
++            return;
++        }
++        if let Some(found) = self
++            .offline_names
++            .iter_mut()
++            .find(|saved| saved.eq_ignore_ascii_case(&self.name))
++        {
++            *found = self.name.clone();
++        } else if self.offline_names.len() < 128 {
++            self.offline_names.push(self.name.clone());
++        }
++    }
+     pub fn touch_name_changed(&mut self) {
+         let secs = std::time::SystemTime::now()
+             .duration_since(std::time::UNIX_EPOCH)
+@@ -422,15 +438,19 @@ pub enum Page {
+     Skins,
+ }
+ impl Page {
+-    pub const ALL: [Self; 7] = [
++    pub const ALL: [Self; 5] = [
+         Self::Play,
+-        Self::Mods,
+-        Self::Packs,
+-        Self::Shaders,
+         Self::Installed,
+-        Self::Settings,
++        Self::Mods,
+         Self::Skins,
++        Self::Settings,
+     ];
++    pub fn navigation(self) -> Self {
++        if self.is_catalog() {
++            return Self::Mods;
++        }
++        self
++    }
+     pub fn name(self) -> &'static str {
+         match self {
+             Self::Play => "Play",
+@@ -602,6 +622,8 @@ type IconData = (String, u32, u32, Vec<u8>, Option<String>);
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+ pub enum InstalledSubTab {
+     #[default]
++    Transfers,
++    Friends,
+     Library,
+     FileManager,
+ }
+@@ -690,6 +712,8 @@ pub struct Catalog {
+     pub installed_filter: InstalledFilter,
+     pub installed_sort: InstalledSort,
+     pub installed_query: String,
++    pub friend_name: String,
++    pub friend_address: String,
+     pub fm_current_dir: String,
+     pub fm_back_stack: Vec<String>,
+     pub fm_forward_stack: Vec<String>,
+@@ -779,10 +803,12 @@ impl Catalog {
+             bundled_enabled: Default::default(),
+             sections: [true, true, true],
+             pending_delete: None,
+-            installed_sub_tab: InstalledSubTab::Library,
++            installed_sub_tab: InstalledSubTab::Transfers,
+             installed_filter: InstalledFilter::All,
+             installed_sort: InstalledSort::Name,
+             installed_query: String::new(),
++            friend_name: String::new(),
++            friend_address: String::new(),
+             fm_current_dir: String::new(),
+             fm_back_stack: Vec::new(),
+             fm_forward_stack: Vec::new(),
+@@ -2156,6 +2182,8 @@ impl Catalog {
+             Some("theme_grad_mid") => &mut self.config.theme.gradient_mid_hex,
+             Some("theme_grad_end") => &mut self.config.theme.gradient_end_hex,
+             Some("installed_search") => &mut self.installed_query,
++            Some("friend_name") => &mut self.friend_name,
++            Some("friend_address") => &mut self.friend_address,
+             Some("fm_rename" | "fm_new_folder") => &mut self.fm_input_text,
+             _ => &mut self.query,
+         };
+diff --git a/crates/horizon-client/src/ha_launcher/chooser.rs b/crates/horizon-client/src/ha_launcher/chooser.rs
+index 53f5d6aec7abb4097800b3a30d0ddeee9e7bba03..5bd5e00346c5c4a0c78cf0c7c4370d1a87761739 100644
+--- a/crates/horizon-client/src/ha_launcher/chooser.rs
++++ b/crates/horizon-client/src/ha_launcher/chooser.rs
+@@ -15,6 +15,14 @@ pub(super) enum Kind {
+     Renderer,
+     RenderScale,
+     Profile,
++    Edition,
++    Vanilla,
++    VanillaSetup,
++    LookSource,
++    Addons,
++    BackupFormat,
++    OfflinePlayers(bool),
++    Friends(bool),
+     InputHost,
+     UiScale,
+     ControlProfile,
+@@ -187,22 +195,92 @@ impl Launcher {
+                     ),
+                 ],
+             ),
++
++            Kind::Edition => (
++                "Game mode",
++                "Select a Horizon profile or open Java Edition.",
++                vec![
++                    ("Horizon".into(), "Pick a native game profile".into(), Action::Profile, true),
++                    ("Vanilla Java".into(), "Choose a release in the companion".into(), Action::Vanilla, false),
++                ],
++            ),
++            Kind::Vanilla => (
++                "Vanilla Java",
++                "Open a Java release in the Horizon Vanilla companion.",
++                crate::ha_launcher::platform::VANILLA_RELEASES.lines().map(|version| {
++                    (format!("Minecraft {version}"), String::new(), Action::ChooseVanilla(version), false)
++                }).collect(),
++            ),
++            Kind::VanillaSetup => (
++                "Install Horizon Vanilla",
++                "The Vanilla companion is included in Install-Horizon-Android.zip.",
++                vec![("View releases".into(), String::new(), Action::VanillaDownload, false)],
++            ),
++            Kind::Friends(removing) => {
++                let home = c.game_home(&self.home);
++                let choices = match crate::ha_launcher::mobile_library::friends(&home) {
++                    Ok(friends) => friends.into_iter().enumerate().map(|(index, friend)| {
++                        let action = if removing { Action::RemoveFriend(index) } else { Action::JoinFriend(index) };
++                        let detail = if friend.address.is_empty() { "No server saved".into() } else { friend.address };
++                        (friend.name, detail, action, false)
++                    }).collect(),
++                    Err(error) => {
++                        self.catalog.status = error.to_string();
++                        Vec::new()
++                    }
++                };
++                (if removing { "Remove friend" } else { "Local friends" },
++                    "Friends are saved for this game profile.", choices)
++            }
++            Kind::OfflinePlayers(removing) => {
++                let mut choices: Vec<_> = c.offline_names.iter().enumerate().map(|(index, name)| {
++                    let (action, detail) = if removing {
++                        (Action::ForgetOfflinePlayer(index), "Remove name from this device")
++                    } else {
++                        (Action::PickOfflinePlayer(index), "Use this local identity")
++                    };
++                    (name.clone(), detail.into(), action, !removing && !self.login.signed_in && name == &c.name)
++                }).collect();
++                if !removing {
++                    choices.push(("Add or edit a name".into(), "Choose a player name".into(), Action::OfflineAccount, false));
++                    if !c.offline_names.is_empty() {
++                        choices.push(("Remove a saved name".into(), String::new(), Action::RemoveOfflinePlayers, false));
++                    }
++                }
++                (if removing { "Remove offline player" } else { "Offline players" },
++                    "Your worlds stay in their game profiles.", choices)
++            }
++            Kind::Addons => (
++                "Add-ons",
++                "Choose the kind of content to browse.",
++                [
++                    (crate::ha_launcher::catalog::Page::Mods, "Mods", "Native mods and compatible Java content"),
++                    (crate::ha_launcher::catalog::Page::Packs, "Resource packs", "Textures and other game resources"),
++                    (crate::ha_launcher::catalog::Page::Shaders, "Shaders", "Visual packs for supported renderers"),
++                ].into_iter().map(|(page, label, description)| {
++                    (label.into(), description.into(), Action::Page(page), self.catalog.page == page)
++                }).collect(),
++            ),
++            Kind::BackupFormat => (
++                "Back up this profile",
++                "Choose an archive format. Both keep your worlds, options and player progress.",
++                vec![
++                    ("Horizon (.hfmc)".into(), String::new(), Action::BackupInstance(false), true),
++                    ("Sunrise (.sfmc)".into(), String::new(), Action::BackupInstance(true), false),
++                ],
++            ),
++            Kind::LookSource => (
++                "Find a public look",
++                "Use a texture already published for the selected player.",
++                crate::ha_launcher::public_looks::Provider::ALL
++                    .into_iter()
++                    .map(|source| (source.name().into(), String::new(), Action::WardrobeFetch(source), false))
++                    .collect(),
++            ),
+             Kind::Profile => {
++                let labels = crate::ha_launcher::mobile_library::profiles(&self.home);
+                 let mut ids = vec![0, c.profile];
+-                ids.extend(
+-                    std::fs::read_dir(self.home.join("profiles"))
+-                        .into_iter()
+-                        .flatten()
+-                        .flatten()
+-                        .filter(|e| e.path().is_dir())
+-                        .filter_map(|e| {
+-                            e.file_name()
+-                                .to_str()?
+-                                .strip_prefix("profile-")?
+-                                .parse::<u32>()
+-                                .ok()
+-                        }),
+-                );
++                ids.extend(labels.iter().map(|(id, _)| *id));
+                 ids.sort_unstable();
+                 ids.dedup();
+                 let next = ids.last().copied().unwrap_or(0).checked_add(1);
+@@ -216,7 +294,8 @@ impl Launcher {
+                     .map(|id| {
+                         (
+                             // As the Play page counts them: Profile 1 is the game folder (0).
+-                            format!("Profile {}", id + 1),
++                            labels.iter().find(|(number, _)| *number == id).map(|(_, title)| title.clone())
++                                .unwrap_or_else(|| if id == 0 { "Horizon".into() } else { format!("Profile {}", id + 1) }),
+                             if id == 0 {
+                                 "Default profile".into()
+                             } else {
+diff --git a/crates/horizon-client/src/ha_launcher/document_store.rs b/crates/horizon-client/src/ha_launcher/document_store.rs
+index b6c5523c7aa01fef89840c3bf83931799560d004..51fc6693948a273ccd6bcb079686e134c15b17c1 100644
+--- a/crates/horizon-client/src/ha_launcher/document_store.rs
++++ b/crates/horizon-client/src/ha_launcher/document_store.rs
+@@ -48,8 +48,8 @@ fn component(name: &str) -> io::Result<()> {
+ }
+ 
+ pub fn folder_id(profile: u32, folder: &str) -> String {
+-    if folder == "reports" {
+-        "reports".into()
++    if matches!(folder, "reports" | "backups") {
++        folder.into()
+     } else {
+         format!("p{profile}/{folder}")
+     }
+@@ -82,6 +82,8 @@ fn resolve(home: &Path, id: &str) -> io::Result<Document> {
+     let first = parts.next().ok_or_else(invalid)?;
+     let (base, label, reports) = if first == "reports" {
+         (home.join("performance"), "Reports", true)
++    } else if first == "backups" {
++        (home.join("backups"), "Backups", false)
+     } else {
+         let number = first.strip_prefix('p').ok_or_else(invalid)?;
+         let profile: u32 = number.parse().map_err(|_| invalid())?;
+@@ -106,6 +108,12 @@ fn resolve(home: &Path, id: &str) -> io::Result<Document> {
+     };
+     let tail: Vec<_> = parts.collect();
+     let configuration = label == "Configuration";
++    if label == "Backups"
++        && !tail.is_empty()
++        && (tail.len() != 1 || !tail[0].starts_with("Horizon-") || !tail[0].ends_with(".hfmc"))
++    {
++        return Err(invalid());
++    }
+     if configuration && !tail.is_empty() && (tail.len() != 1 || !CONFIG_FILES.contains(&tail[0])) {
+         return Err(invalid());
+     }
+@@ -207,6 +215,7 @@ pub fn children(home: &Path, id: &str) -> io::Result<Vec<Value>> {
+             "worlds",
+             "configuration",
+             "reports",
++            "backups",
+         ]
+         .iter()
+         .map(|folder| row(home, &folder_id(profile(home), folder)))
+@@ -296,7 +305,7 @@ pub fn call(home: &Path, op: &str, id: &str, arg: &str) -> io::Result<Value> {
+             if id != ROOT {
+                 let mut parts = id.split('/');
+                 let first = parts.next().ok_or_else(invalid)?;
+-                let mut current = if first == "reports" {
++                let mut current = if matches!(first, "reports" | "backups") {
+                     first.into()
+                 } else {
+                     format!("{first}/{}", parts.next().ok_or_else(invalid)?)
+@@ -404,7 +413,9 @@ mod tests {
+         ));
+         fs::create_dir_all(&home).unwrap();
+         let roots = children(&home, ROOT).unwrap();
+-        assert_eq!(roots.len(), 6);
++        assert_eq!(roots.len(), 7);
++        assert_eq!(roots[6]["document_id"], "backups");
++        assert!(resolve(&home, "backups").unwrap().path.ends_with("backups"));
+         assert_eq!(roots[0]["document_id"], "p0/mods");
+         for id in [
+             "../tokens",
+diff --git a/crates/horizon-client/src/ha_launcher/documents.rs b/crates/horizon-client/src/ha_launcher/documents.rs
+index e5793c09abfeab8826d4854697f28ca5e766d7a5..0700391f03b72b5b6d2b9f2c1e07240f8956eed4 100644
+--- a/crates/horizon-client/src/ha_launcher/documents.rs
++++ b/crates/horizon-client/src/ha_launcher/documents.rs
+@@ -19,6 +19,7 @@ use std::{
+ };
+ 
+ struct Request {
++    import_instance: bool,
+     kind: Kind,
+     appearance: Option<crate::ha_launcher::skins::library::Kind>,
+     target_dir: Option<PathBuf>,
+@@ -107,7 +108,19 @@ pub fn poll() -> Option<Notice> {
+         .notice
+         .take()
+ }
++pub fn begin_instance_import(home: PathBuf) -> std::result::Result<(), String> {
++    begin_picker(Kind::Packs, home, true)
++}
++
+ pub fn begin(kind: Kind, home: PathBuf) -> std::result::Result<(), String> {
++    begin_picker(kind, home, false)
++}
++
++fn begin_picker(
++    kind: Kind,
++    home: PathBuf,
++    import_instance: bool,
++) -> std::result::Result<(), String> {
+     if busy() {
+         return Err("Finish or cancel the current import first".into());
+     }
+@@ -117,6 +130,7 @@ pub fn begin(kind: Kind, home: PathBuf) -> std::result::Result<(), String> {
+         .ok_or("Could not access the Android import cache")?
+         .join("content-imports");
+     STATE.lock().unwrap_or_else(|e| e.into_inner()).request = Some(Request {
++        import_instance,
+         kind,
+         appearance: None,
+         target_dir: None,
+@@ -127,7 +141,11 @@ pub fn begin(kind: Kind, home: PathBuf) -> std::result::Result<(), String> {
+         picker_failed("Android document picker is unavailable");
+         return Err("Android document picker is unavailable".into());
+     }
+-    notice(format!("Choose a {} file", kind.label()), false);
++    if import_instance {
++        notice("Choose an instance or world archive.", false);
++    } else {
++        notice(format!("Choose a {} file", kind.label()), false);
++    }
+     Ok(())
+ }
+ pub fn picker_failed(error: &str) {
+@@ -147,6 +165,7 @@ pub fn begin_appearance(
+         .ok_or("Could not access Android's import cache")?
+         .join("appearance-imports");
+     STATE.lock().unwrap_or_else(|e| e.into_inner()).request = Some(Request {
++        import_instance: false,
+         kind: Kind::Packs,
+         appearance: Some(kind),
+         target_dir: None,
+@@ -172,6 +191,7 @@ pub fn begin_into_dir(target_dir: PathBuf) -> std::result::Result<(), String> {
+         .ok_or("Could not access the Android import cache")?
+         .join("file-manager-imports");
+     STATE.lock().unwrap_or_else(|e| e.into_inner()).request = Some(Request {
++        import_instance: false,
+         kind: Kind::Packs,
+         appearance: None,
+         target_dir: Some(target_dir),
+@@ -307,6 +327,18 @@ pub fn document_result(
+     }
+ }
+ fn stage(request: Request, mut input: std::fs::File, name: String) -> Result<()> {
++    if request.import_instance {
++        let imported = crate::ha_launcher::mobile_library::import_document(
++            &mut input,
++            &name,
++            &request.home,
++            || CANCEL.load(Ordering::Relaxed),
++        )
++        .map_err(|error| error.to_string())?;
++        notice(imported.message(), true);
++        return Ok(());
++    }
++
+     if let Some(target_dir) = request.target_dir {
+         crate::ha_launcher::document_store::validate_entry_name(&name)?;
+         std::fs::create_dir_all(&target_dir)?;
+@@ -717,3 +749,62 @@ pub fn handle_event(event: &winit::event::WindowEvent) -> bool {
+         _ => false,
+     }
+ }
++
++/// Keep a private backup in the Files provider even when the share sheet is closed.
++pub fn backup_instance(
++    home: PathBuf,
++    profile: PathBuf,
++    title: String,
++    sunrise: bool,
++) -> std::result::Result<(), String> {
++    {
++        let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
++        if state.working || state.request.is_some() || state.conflict.is_some() {
++            return Err("Finish the current file operation first.".into());
++        }
++        state.working = true;
++        CANCEL.store(false, Ordering::Relaxed);
++    }
++    notice("Backing up this profile…", false);
++
++    let spawn = std::thread::Builder::new()
++        .name("World backup".into())
++        .spawn(move || {
++            let timestamp = SystemTime::now()
++                .duration_since(UNIX_EPOCH)
++                .map_or(0, |time| time.as_millis());
++            let (label, suffix) = if sunrise {
++                ("Sunrise", "sfmc")
++            } else {
++                ("Horizon", "hfmc")
++            };
++            let backup = home
++                .join("backups")
++                .join(format!("{label}-{timestamp}.{suffix}"));
++            let result = crate::ha_launcher::mobile_library::export_instance(
++                &profile,
++                &title,
++                &backup,
++                || CANCEL.load(Ordering::Relaxed),
++            );
++            STATE
++                .lock()
++                .unwrap_or_else(|error| error.into_inner())
++                .working = false;
++            match result {
++                Ok(()) => notice(
++                    "Backup saved. Choose Open backups to share it in Files.",
++                    true,
++                ),
++                Err(error) => notice(format!("Backup failed. {error}"), false),
++            }
++        });
++    if let Err(error) = spawn {
++        STATE
++            .lock()
++            .unwrap_or_else(|error| error.into_inner())
++            .working = false;
++        return Err(format!("Could not start the backup. {error}"));
++    }
++    Ok(())
++}
+diff --git a/crates/horizon-client/src/ha_launcher/launcher.rs b/crates/horizon-client/src/ha_launcher/launcher.rs
+index 8b4f81148bf075251fab6e72c7ff38b19dc216ad..cb210094f2b329a5d7a563e4c1ea1a5f797702db 100644
+--- a/crates/horizon-client/src/ha_launcher/launcher.rs
++++ b/crates/horizon-client/src/ha_launcher/launcher.rs
+@@ -57,6 +57,7 @@ pub(super) struct Launcher {
+     pending_focus: Option<pages::Action>,
+     drag: Option<gesture::Drag>,
+     chooser: Option<chooser::Chooser>,
++    friend_server: Option<String>,
+     exit_confirmation: bool,
+     setup_destination_open: bool,
+     login: login::Login,
+@@ -207,6 +208,7 @@ impl Launcher {
+             pending_focus: None,
+             drag: None,
+             chooser: None,
++            friend_server: None,
+             exit_confirmation: false,
+             setup_destination_open: false,
+             login: login::Login::new(),
+@@ -403,6 +405,18 @@ impl Launcher {
+     }
+ 
+     fn action(&mut self, _events: &ActiveEventLoop) -> Result<()> {
++        if crate::ha_launcher::documents::busy() {
++            self.catalog.status = "Finish the library transfer before starting the game.".into();
++            return Ok(());
++        }
++        if self.catalog.config.name.trim().is_empty()
++            && crate::ha_launcher::account::Accounts::load()
++                .selected()
++                .is_none()
++        {
++            self.open_chooser(chooser::Kind::OfflinePlayers(false));
++            return Ok(());
++        }
+         if self.exit_confirmation
+             || self.setup_destination_open
+             || self.chooser.is_some()
+@@ -473,7 +487,14 @@ impl Launcher {
+             self.controller_edges = Default::default();
+             self.controller_repeat = None;
+         }
+-        crate::ha_launcher::play(installed)?;
++        crate::ha_launcher::play(
++            installed,
++            self.friend_server.as_deref().or_else(|| {
++                (!self.catalog.config.server.is_empty())
++                    .then_some(self.catalog.config.server.as_str())
++            }),
++        )?;
++        self.friend_server = None;
+         let _ = std::fs::remove_file(self.home.join("android-error.txt"));
+         Ok(())
+     }
+diff --git a/crates/horizon-client/src/ha_launcher/launcher_pages.rs b/crates/horizon-client/src/ha_launcher/launcher_pages.rs
+index 40ab8318b9a5272be0d927614674ee123072e4e8..fec8cedfd1e6c3e885cb6afa553a60f343be2bd1 100644
+--- a/crates/horizon-client/src/ha_launcher/launcher_pages.rs
++++ b/crates/horizon-client/src/ha_launcher/launcher_pages.rs
+@@ -262,16 +262,25 @@ pub(super) enum Action {
+     Next,
+     Previous,
+     Profile,
++    Edition,
++    Vanilla,
++    ChooseVanilla(&'static str),
++    VanillaDownload,
+     Logs,
+     RecordPerformance,
+     ExportPerformance,
+     ExportDiagnostics,
+     Account,
++    AddonCategories,
+     AddAccount,
+     SignIn,
+     ElySignIn,
+     MicrosoftAccount,
+     OfflineAccount,
++    OfflinePlayers,
++    PickOfflinePlayer(usize),
++    RemoveOfflinePlayers,
++    ForgetOfflinePlayer(usize),
+     SubmitEly,
+     SavedAccounts,
+     SavedPage(bool),
+@@ -280,6 +289,8 @@ pub(super) enum Action {
+     WardrobeKind(bool),
+     WardrobeSelect(usize),
+     WardrobeImport,
++    WardrobeSources,
++    WardrobeFetch(crate::ha_launcher::public_looks::Provider),
+     WardrobeCloud,
+     WardrobeUpload,
+     WardrobeActivateCape(usize),
+@@ -392,6 +403,14 @@ pub(super) enum Action {
+     ResetTheme,
+     // Intro & Installed / File Manager actions
+     SkipIntro,
++    ImportInstance,
++    BackupFormat,
++    BackupInstance(bool),
++    FindBackups,
++    OpenFriends(bool),
++    SaveFriend,
++    JoinFriend(usize),
++    RemoveFriend(usize),
+     SetInstalledSubTab(crate::ha_launcher::catalog::InstalledSubTab),
+     SetInstalledFilter(crate::ha_launcher::catalog::InstalledFilter),
+     CycleInstalledSort,
+@@ -1243,11 +1262,11 @@ impl Launcher {
+             my3_border(),
+         );
+         let nav_start_y = 62.0;
+-        let nav_step = ((h - nav_start_y - 14.0) / 6.0).clamp(36.0, 48.0);
++        let nav_step = ((h - nav_start_y - 14.0) / Page::ALL.len() as f32).clamp(36.0, 48.0);
+         let nav_h = (nav_step - 5.0).clamp(32.0, 41.0);
+         let selected_idx = Page::ALL
+             .iter()
+-            .position(|p| *p == self.catalog.page)
++            .position(|p| *p == self.catalog.page.navigation())
+             .unwrap_or(0);
+         let target_nav_y = nav_start_y + selected_idx as f32 * nav_step;
+         let has_any_modal = self.catalog.project_modal.is_some()
+@@ -1278,7 +1297,13 @@ impl Launcher {
+             let nx = 10.0;
+             let ny = nav_start_y + i as f32 * nav_step;
+             let nw = sidebar_w - 20.0;
+-            let selected = *page == self.catalog.page;
++            let selected = *page == self.catalog.page.navigation();
++            let (name, action) = match page {
++                Page::Mods => ("Add-ons", Action::AddonCategories),
++                Page::Installed => ("Library", Action::Page(*page)),
++                Page::Skins => ("Wardrobe", Action::Page(*page)),
++                _ => (page.name(), Action::Page(*page)),
++            };
+             let fg = if selected { my3_text() } else { my3_muted() };
+             ui.icon(
+                 page_icon(*page),
+@@ -1287,7 +1312,7 @@ impl Launcher {
+                 17.0,
+                 fg,
+             );
+-            let label = ui.fit_text(Face::Medium, 13.5, page.name(), nw - 42.0);
++            let label = ui.fit_text(Face::Medium, 13.5, name, nw - 42.0);
+             ui.text(
+                 Face::Medium,
+                 13.5,
+@@ -1296,8 +1321,7 @@ impl Launcher {
+                 fg,
+                 &label,
+             );
+-            self.targets
+-                .push(([nx, ny, nw, nav_h], Action::Page(*page)));
++            self.targets.push(([nx, ny, nw, nav_h], action));
+         }
+ 
+         // ---- Main Content Area (with smooth slide transition offset) ----
+@@ -1466,7 +1490,7 @@ impl Launcher {
+                 );
+ 
+                 let btn_y = (h - 92.0).max(card_y + card_h + 12.0);
+-                let play_w = content_w.min(256.0);
++                let play_w = (content_w * 0.63).min(256.0);
+                 let is_launching = self.launching;
+                 if is_launching {
+                     let radius = 19.0;
+@@ -1506,13 +1530,18 @@ impl Launcher {
+                         true,
+                     );
+                 }
+-                if content_w > 390.0 && !is_launching {
++                if !is_launching {
+                     button(
+                         &mut ui,
+                         &mut self.targets,
+-                        [content_x + play_w + 12.0, btn_y, 134.0, 46.0],
+-                        &format!("Profile {} v", self.catalog.config.profile + 1),
+-                        Action::Profile,
++                        [
++                            content_x + play_w + 8.0,
++                            btn_y,
++                            (content_w - play_w - 8.0).min(134.0),
++                            46.0,
++                        ],
++                        "Game mode",
++                        Action::Edition,
+                         false,
+                     );
+                 }
+@@ -2214,46 +2243,150 @@ impl Launcher {
+         use crate::ha_launcher::catalog::{InstalledFilter, InstalledSubTab};
+         use crate::ha_launcher::client::content_files::Kind;
+ 
+-        let header_y = 60.0 + slide_y;
+-        ui.text(
+-            Face::SemiBold,
+-            19.0,
+-            content_x,
+-            header_y + 2.0,
+-            my3_text(),
+-            if self.catalog.installed_sub_tab == InstalledSubTab::Library {
+-                "Content Library"
+-            } else {
+-                "Profile File Manager"
+-            },
+-        );
+-
+-        // Top right segmented sub-tab switcher (Library vs File Manager)
+-        let tab_w = if compact { 104.0 } else { 126.0 };
+-        let lib_rect = [
+-            content_x + content_w - tab_w * 2.0 - 6.0,
+-            header_y - 1.0,
+-            tab_w,
+-            32.0,
+-        ];
+-        let fm_rect = [content_x + content_w - tab_w, header_y - 1.0, tab_w, 32.0];
+-        button(
+-            ui,
+-            &mut self.targets,
+-            lib_rect,
+-            "Library",
+-            Action::SetInstalledSubTab(InstalledSubTab::Library),
+-            self.catalog.installed_sub_tab == InstalledSubTab::Library,
+-        );
+-        button(
+-            ui,
+-            &mut self.targets,
+-            fm_rect,
+-            "File Manager",
+-            Action::SetInstalledSubTab(InstalledSubTab::FileManager),
+-            self.catalog.installed_sub_tab == InstalledSubTab::FileManager,
+-        );
++        let header_y = 55.0 + slide_y;
++        let width = ((content_w - 18.0) / 4.0).max(42.0);
++        for (index, (name, tab)) in [
++            ("Worlds", InstalledSubTab::Transfers),
++            ("Friends", InstalledSubTab::Friends),
++            ("Add-ons", InstalledSubTab::Library),
++            ("Files", InstalledSubTab::FileManager),
++        ]
++        .into_iter()
++        .enumerate()
++        {
++            button(
++                ui,
++                &mut self.targets,
++                [
++                    content_x + index as f32 * (width + 6.0),
++                    header_y,
++                    width,
++                    34.0,
++                ],
++                name,
++                Action::SetInstalledSubTab(tab),
++                tab == self.catalog.installed_sub_tab,
++            );
++        }
+ 
++        if self.catalog.installed_sub_tab == InstalledSubTab::Friends {
++            let y = header_y + 46.0 - self.catalog.scroll;
++            let width = (content_w - 8.0) / 2.0;
++            ui.text_clipped(
++                Face::SemiBold,
++                18.0,
++                content_x,
++                y,
++                content_w,
++                my3_text(),
++                "Local friends",
++            );
++            ui.text_clipped(
++                Face::Regular,
++                12.0,
++                content_x,
++                y + 27.0,
++                content_w,
++                my3_muted(),
++                "Save names and optional server addresses on this device.",
++            );
++            for (index, (field, value, placeholder)) in [
++                ("friend_name", &self.catalog.friend_name, "Friend's name"),
++                (
++                    "friend_address",
++                    &self.catalog.friend_address,
++                    "Server address (optional)",
++                ),
++            ]
++            .into_iter()
++            .enumerate()
++            {
++                let rect = ui.text_field(
++                    content_x + index as f32 * (width + 8.0),
++                    y + 48.0,
++                    width,
++                    40.0,
++                    "",
++                    value,
++                    placeholder,
++                    self.catalog.editing == Some(field),
++                );
++                self.targets.push((rect, Action::Field(field)));
++            }
++            for (index, (label, action)) in [
++                ("Save friend", Action::SaveFriend),
++                ("Open friends", Action::OpenFriends(false)),
++                ("Remove friend", Action::OpenFriends(true)),
++            ]
++            .into_iter()
++            .enumerate()
++            {
++                let width = (content_w - 16.0) / 3.0;
++                button(
++                    ui,
++                    &mut self.targets,
++                    [
++                        content_x + index as f32 * (width + 8.0),
++                        y + 98.0,
++                        width,
++                        40.0,
++                    ],
++                    label,
++                    action,
++                    index == 0,
++                );
++            }
++            return;
++        }
++        if self.catalog.installed_sub_tab == InstalledSubTab::Transfers {
++            let y = header_y + 44.0;
++            let title = "Import or back up a profile";
++            ui.text_clipped(
++                Face::SemiBold,
++                18.0,
++                content_x,
++                y,
++                content_w,
++                my3_text(),
++                title,
++            );
++            ui.text_clipped(
++                Face::Regular,
++                12.0,
++                content_x,
++                y + 27.0,
++                content_w,
++                my3_muted(),
++                "World archives open in a separate profile.",
++            );
++            let width = ((content_w - 8.0) / 2.0).max(42.0);
++            if !crate::ha_launcher::documents::busy() {
++                for (index, (label, action)) in [
++                    ("Import archive", Action::ImportInstance),
++                    ("Back up profile", Action::BackupFormat),
++                    ("Open backups", Action::FindBackups),
++                    ("Game mode", Action::Edition),
++                ]
++                .into_iter()
++                .enumerate()
++                {
++                    button(
++                        ui,
++                        &mut self.targets,
++                        [
++                            content_x + (index % 2) as f32 * (width + 8.0),
++                            y + 50.0 + (index / 2) as f32 * 42.0,
++                            width,
++                            36.0,
++                        ],
++                        label,
++                        action,
++                        index == 0,
++                    );
++                }
++            }
++            return;
++        }
+         if self.catalog.installed_sub_tab == InstalledSubTab::Library {
+             // Row 1: Search filter input + Sort selector + Quick Import CTA
+             let row1_y = 96.0 + slide_y;
+@@ -4873,6 +5006,7 @@ impl Launcher {
+                 let touch_sens = format!("{:.0}%", touch_cfg.sensitivity * 100.0);
+                 let btn_scale = format!("{:.0}%", touch_cfg.button_scale * 100.0);
+                 let ptr_size = format!("{:.0}%", touch_cfg.virtual_mouse_pointer_scale * 100.0);
++                let motion = crate::ha_launcher::platform::motion_sensor();
+                 let gyro_sens = format!("{:.0}%", touch_cfg.gyro_sensitivity * 100.0);
+                 let touch_sens_frac = ((touch_cfg.sensitivity - 0.20) / 2.30).clamp(0.0, 1.0);
+                 let btn_scale_frac = ((touch_cfg.button_scale - 0.50) / 1.50).clamp(0.0, 1.0);
+@@ -5070,7 +5204,7 @@ impl Launcher {
+                     ),
+                     (
+                         "Gyroscope Aiming",
+-                        "Tilt your phone for fine bow and crosshair aiming adjustments",
++                        motion.unwrap_or("No supported motion sensor detected."),
+                         SettingControl::Toggle(touch_cfg.gyroscope, Action::ToggleGyro),
+                     ),
+                     (
+@@ -6101,7 +6235,28 @@ impl Launcher {
+                 self.login.ely = false;
+                 self.login.visible = true;
+             }
++            Some(Action::OfflinePlayers) => {
++                self.login.hide();
++                self.open_chooser(chooser::Kind::OfflinePlayers(false));
++            }
++            Some(Action::RemoveOfflinePlayers) => {
++                self.open_chooser(chooser::Kind::OfflinePlayers(true));
++            }
++            Some(Action::ForgetOfflinePlayer(index)) => {
++                if index < self.catalog.config.offline_names.len() {
++                    let removed = self.catalog.config.offline_names.remove(index);
++                    if removed.eq_ignore_ascii_case(&self.catalog.config.name) {
++                        self.catalog.config.name.clear();
++                    }
++                    self.catalog.config.save(&self.home)?;
++                    self.refresh_wardrobe_account();
++                    self.catalog.status = format!("Removed the offline player {removed}.");
++                }
++                self.open_chooser(chooser::Kind::OfflinePlayers(true));
++            }
+             Some(Action::OfflineAccount | Action::MicrosoftAccount) => {
++                self.chooser = None;
++                self.catalog.config.remember_offline();
+                 self.login.providers = false;
+                 self.login.offline = matches!(action, Some(Action::OfflineAccount));
+                 self.login.ely = false;
+@@ -6132,7 +6287,25 @@ impl Launcher {
+                 self.login.refresh_status();
+                 self.refresh_wardrobe_account();
+             }
+-            Some(Action::SelectOffline) => {
++            Some(Action::SelectOffline | Action::PickOfflinePlayer(_)) => {
++                if let Some(Action::PickOfflinePlayer(index)) = action {
++                    if let Some(name) = self.catalog.config.offline_names.get(index) {
++                        self.catalog.config.name = name.clone();
++                    } else {
++                        return Ok(());
++                    }
++                }
++                if self.catalog.config.name.trim().is_empty() {
++                    self.chooser = None;
++                    self.login.providers = false;
++                    self.login.choosing = false;
++                    self.login.offline = true;
++                    self.login.ely = false;
++                    self.login.visible = true;
++                    return Ok(());
++                }
++                self.chooser = None;
++                self.catalog.config.remember_offline();
+                 self.catalog.config.save(&self.home)?;
+                 self.catalog.editing = None;
+                 crate::ha_launcher::platform::hide();
+@@ -6181,7 +6354,9 @@ impl Launcher {
+                 self.refresh_wardrobe_account();
+             }
+             Some(Action::LoginLink) => self.login.open_link(),
++            Some(Action::AddonCategories) => self.open_chooser(chooser::Kind::Addons),
+             Some(Action::Page(page)) => {
++                self.chooser = None;
+                 if page == Page::Skins {
+                     self.wardrobe.open(
+                         &self.catalog.config.name,
+@@ -6217,6 +6392,11 @@ impl Launcher {
+             }
+             Some(Action::WardrobeSelect(index)) => self.wardrobe.select(index),
+             Some(Action::WardrobeImport) => self.wardrobe.import(),
++            Some(Action::WardrobeSources) => self.open_chooser(super::chooser::Kind::LookSource),
++            Some(Action::WardrobeFetch(source)) => {
++                self.chooser = None;
++                self.wardrobe.fetch_public(source);
++            }
+             Some(Action::WardrobeCloud) => self
+                 .wardrobe
+                 .cloud(&self.catalog.config.microsoft_client_id, None),
+@@ -6280,6 +6460,8 @@ impl Launcher {
+                     "profile_name" => &self.catalog.config.custom_profile_name,
+                     "profile_desc" => &self.catalog.config.custom_profile_desc,
+                     "server" => &self.catalog.config.server,
++                    "friend_name" => &self.catalog.friend_name,
++                    "friend_address" => &self.catalog.friend_address,
+                     "render_scale" => &self.catalog.render_scale_text,
+                     "client_id" => &self.catalog.config.microsoft_client_id,
+                     "theme_bg" => &self.catalog.config.theme.custom_bg_hex,
+@@ -6304,6 +6486,23 @@ impl Launcher {
+                 self.catalog.search(&self.home);
+             }
+             Some(Action::Profile) => self.open_chooser(chooser::Kind::Profile),
++            Some(Action::Edition) => self.open_chooser(chooser::Kind::Edition),
++            Some(Action::Vanilla) => self.open_chooser(chooser::Kind::Vanilla),
++            Some(Action::ChooseVanilla(version)) => {
++                if crate::ha_launcher::platform::open_vanilla(version) {
++                    self.chooser = None;
++                } else {
++                    self.open_chooser(chooser::Kind::VanillaSetup);
++                }
++            }
++            Some(Action::VanillaDownload) => {
++                if !crate::ha_launcher::platform::open_url(
++                    "https://github.com/mxsynry/cracked-horizon/releases",
++                ) {
++                    self.catalog.status =
++                        "Open the Horizon Offline releases in your browser.".into();
++                }
++            }
+             Some(Action::Renderer) => self.open_chooser(chooser::Kind::Renderer),
+             Some(Action::RenderScale) => self.open_chooser(chooser::Kind::RenderScale),
+             Some(Action::ChooseRenderScale(scale)) => {
+@@ -6606,6 +6805,86 @@ impl Launcher {
+             Some(Action::SkipIntro) => {
+                 self.anim.intro_done = true;
+             }
++            Some(Action::OpenFriends(removing)) => {
++                self.open_chooser(chooser::Kind::Friends(removing))
++            }
++            Some(Action::SaveFriend) => {
++                let home = self.catalog.config.game_home(&self.home);
++                match crate::ha_launcher::mobile_library::save_friend(
++                    &home,
++                    &self.catalog.friend_name,
++                    &self.catalog.friend_address,
++                ) {
++                    Ok(()) => {
++                        self.catalog.friend_name.clear();
++                        self.catalog.friend_address.clear();
++                        self.catalog.editing = None;
++                        crate::ha_launcher::platform::hide();
++                        self.catalog.status = "Friend saved for this game profile.".into();
++                    }
++                    Err(error) => self.catalog.status = error.to_string(),
++                }
++            }
++            Some(Action::JoinFriend(index)) => {
++                self.chooser = None;
++                let home = self.catalog.config.game_home(&self.home);
++                match crate::ha_launcher::mobile_library::friends(&home) {
++                    Ok(friends) => {
++                        if let Some(friend) = friends.get(index) {
++                            if friend.address.is_empty() {
++                                self.catalog.friend_name = friend.name.clone();
++                                self.catalog.friend_address.clear();
++                                self.catalog.status =
++                                    "Add a server address and save to join this friend.".into();
++                            } else {
++                                self.friend_server = Some(friend.address.clone());
++                                self.action(events)?;
++                            }
++                        }
++                    }
++                    Err(error) => self.catalog.status = error.to_string(),
++                }
++            }
++            Some(Action::RemoveFriend(index)) => {
++                let home = self.catalog.config.game_home(&self.home);
++                match crate::ha_launcher::mobile_library::remove_friend(&home, index) {
++                    Ok(()) => self.open_chooser(chooser::Kind::Friends(true)),
++                    Err(error) => self.catalog.status = error.to_string(),
++                }
++            }
++            Some(Action::ImportInstance) => {
++                if let Err(error) =
++                    crate::ha_launcher::documents::begin_instance_import(self.home.clone())
++                {
++                    self.catalog.status = error;
++                }
++            }
++            Some(Action::BackupFormat) => self.open_chooser(chooser::Kind::BackupFormat),
++            Some(Action::BackupInstance(sunrise)) => {
++                self.chooser = None;
++                let game = self.catalog.config.game_home(&self.home);
++                let title = crate::ha_launcher::mobile_library::profiles(&self.home)
++                    .into_iter()
++                    .find(|(id, _)| *id == self.catalog.config.profile)
++                    .map_or_else(
++                        || format!("Horizon profile {}", self.catalog.config.profile + 1),
++                        |(_, title)| title,
++                    );
++                if let Err(error) = crate::ha_launcher::documents::backup_instance(
++                    self.home.clone(),
++                    game,
++                    title,
++                    sunrise,
++                ) {
++                    self.catalog.status = error;
++                }
++            }
++            Some(Action::FindBackups) => {
++                if !crate::ha_launcher::platform::open_documents("backups") {
++                    self.catalog.status =
++                        "Open Files and choose this launcher's Backups folder.".into();
++                }
++            }
+             Some(Action::SetInstalledSubTab(tab)) => {
+                 self.catalog.installed_sub_tab = tab;
+                 self.catalog.editing = None;
+diff --git a/crates/horizon-client/src/ha_launcher/login.rs b/crates/horizon-client/src/ha_launcher/login.rs
+index 19c62beeecc71ccef3ca758d987b4225b37577a5..c71abf0115ed3e7b928e124c94fe27321fa434d6 100644
+--- a/crates/horizon-client/src/ha_launcher/login.rs
++++ b/crates/horizon-client/src/ha_launcher/login.rs
+@@ -476,7 +476,7 @@ impl Login {
+                 (
+                     "Offline",
+                     "Play without signing in",
+-                    Action::OfflineAccount,
++                    Action::OfflinePlayers,
+                     "O",
+                 ),
+                 (
+@@ -545,9 +545,9 @@ impl Login {
+                 targets,
+                 [x + 20.0, content_y, w - 40.0, row_h],
+                 offline_label,
+-                "Offline profile",
++                "Manage offline players",
+                 offline_current,
+-                Action::SelectOffline,
++                Action::OfflinePlayers,
+             );
+             for (row, (index, account)) in self
+                 .saved_accounts
+diff --git a/crates/horizon-client/src/ha_launcher/mod.rs b/crates/horizon-client/src/ha_launcher/mod.rs
+index 563505cb375b4da54be8633456458587976bd851..dcb8c47512c30813260abcc59f263cd765e98456 100644
+--- a/crates/horizon-client/src/ha_launcher/mod.rs
++++ b/crates/horizon-client/src/ha_launcher/mod.rs
+@@ -23,8 +23,10 @@ pub(crate) mod document_store;
+ pub(crate) mod documents;
+ pub(crate) mod gallery;
+ pub(crate) mod launcher;
++mod mobile_library;
+ pub(crate) mod native_ime;
+ pub(crate) mod platform;
++mod public_looks;
+ pub(crate) mod search_queue;
+ pub(crate) mod shader_catalog;
+ // Horizon's desktop launcher's catalog search, downloads and skins, as Horizon Android shared them
+@@ -268,6 +270,7 @@ pub(crate) fn save_input_mode() {
+ 
+ /// Written by Play: the next start is the game's, in the instance `android-launcher.json` names.
+ const PLAY: &str = "launcher-play";
++const JOIN: &str = "launcher-join";
+ /// Written by the Launcher button: the next start is the launcher's, even for an instance that
+ /// opens directly.
+ const OPEN: &str = "launcher-open";
+@@ -288,6 +291,7 @@ pub fn start(private: &Path, home: &Path) -> Start {
+     let play = private.join(PLAY).is_file();
+     if open {
+         acknowledge_play(private);
++        let _ = std::fs::remove_file(private.join(JOIN));
+     }
+     let config = catalog::Config::load(home);
+     display::migrate_preferences(&config, home);
+@@ -312,10 +316,27 @@ pub fn acknowledge_play(private: &Path) {
+ 
+ /// The game's next start, in the instance the launcher chose: the app starts again
+ /// (`StarlingActivity.restart`).
+-pub fn play(installed: bool) -> Result<(), String> {
+-    let marker = horizon_client::logging::private_home().join(PLAY);
+-    std::fs::write(&marker, b"")
+-        .map_err(|error| format!("Could not save the launch request. {error}"))?;
++pub fn take_join(private: &Path) -> Option<String> {
++    let path = private.join(JOIN);
++    let saved = std::fs::read_to_string(&path).ok();
++    let _ = std::fs::remove_file(path);
++    saved.filter(|value| mobile_library::valid_address(value) && !value.is_empty())
++}
++
++pub fn play(installed: bool, server: Option<&str>) -> Result<(), String> {
++    let private = horizon_client::logging::private_home();
++    let marker = private.join(PLAY);
++    let join = private.join(JOIN);
++    if let Some(server) = server.filter(|value| mobile_library::valid_address(value)) {
++        std::fs::write(&join, server)
++            .map_err(|error| format!("Could not save the server address. {error}"))?;
++    } else {
++        let _ = std::fs::remove_file(&join);
++    }
++    if let Err(error) = std::fs::write(&marker, b"") {
++        let _ = std::fs::remove_file(&join);
++        return Err(format!("Could not save the launch request. {error}"));
++    }
+     let message = if installed {
+         horizon_client::lang::get_or("starling.restart.play", "Starting Starling…")
+     } else {
+@@ -323,6 +344,7 @@ pub fn play(installed: bool) -> Result<(), String> {
+     };
+     if !crate::android::call_restart(&message) {
+         let _ = std::fs::remove_file(marker);
++        let _ = std::fs::remove_file(join);
+         return Err("Android could not start Starling. Try again.".into());
+     }
+     Ok(())
+diff --git a/crates/horizon-client/src/ha_launcher/platform.rs b/crates/horizon-client/src/ha_launcher/platform.rs
+index 628476b9df9effc1a8723e82aee3b0a8d3629451..6e2033384822ad4e3496dc1ac6ebc1cdfbdc9293 100644
+--- a/crates/horizon-client/src/ha_launcher/platform.rs
++++ b/crates/horizon-client/src/ha_launcher/platform.rs
+@@ -292,8 +292,47 @@ pub fn cache_dir() -> Option<std::path::PathBuf> {
+     })
+ }
+ 
++pub fn motion_sensor() -> Option<&'static str> {
++    static SENSOR: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
++    *SENSOR.get_or_init(|| {
++        with_context(|env, activity| {
++            let name = JObject::from(env.new_string("sensor")?);
++            let manager = env
++                .call_method(
++                    activity,
++                    "getSystemService",
++                    "(Ljava/lang/String;)Ljava/lang/Object;",
++                    &[JValue::Object(&name)],
++                )?
++                .l()?;
++            if !manager.is_null() {
++                for (kind, label) in [
++                    (4, "Gyroscope"),
++                    (16, "Uncalibrated gyroscope"),
++                    (15, "Game rotation sensor"),
++                    (11, "Rotation sensor"),
++                ] {
++                    let sensor = env
++                        .call_method(
++                            &manager,
++                            "getDefaultSensor",
++                            "(I)Landroid/hardware/Sensor;",
++                            &[JValue::Int(kind)],
++                        )?
++                        .l()?;
++                    if !sensor.is_null() {
++                        return Ok(Some(label));
++                    }
++                }
++            }
++            Ok(None)
++        })
++        .flatten()
++    })
++}
++
+ pub fn open_repository() -> bool {
+-    open_url("https://github.com/Vasysik/horizon-android")
++    open_url("https://github.com/mxsynry/cracked-horizon")
+ }
+ /// Browse one of the launcher's folders in the system's file manager: Starling's provider
+ /// (GameFolderProvider) shows the game folder, the reports are the app's own diagnostics.
+@@ -316,6 +355,22 @@ pub fn open_url(url: &str) -> bool {
+     if !url.starts_with("https://") && !url.starts_with("http://") {
+         return false;
+     }
++    open_intent(url, None)
++}
++
++pub const VANILLA_RELEASES: &str = include_str!("vanilla-releases.txt");
++
++pub fn open_vanilla(version: &str) -> bool {
++    if !VANILLA_RELEASES.lines().any(|id| id == version) {
++        return false;
++    }
++    open_intent(
++        &format!("horizonvanilla://play/{version}"),
++        Some("dev.horizon.vanilla"),
++    )
++}
++
++fn open_intent(url: &str, package: Option<&str>) -> bool {
+     with_context(|env, activity| {
+         let address = JObject::from(env.new_string(url)?);
+         let uri = env
+@@ -332,6 +387,15 @@ pub fn open_url(url: &str) -> bool {
+             "(Ljava/lang/String;Landroid/net/Uri;)V",
+             &[JValue::Object(&action), JValue::Object(&uri)],
+         )?;
++        if let Some(package) = package {
++            let package = JObject::from(env.new_string(package)?);
++            env.call_method(
++                &intent,
++                "setPackage",
++                "(Ljava/lang/String;)Landroid/content/Intent;",
++                &[JValue::Object(&package)],
++            )?;
++        }
+         env.call_method(
+             activity,
+             "startActivity",
+diff --git a/crates/horizon-client/src/ha_launcher/skins/library.rs b/crates/horizon-client/src/ha_launcher/skins/library.rs
+index 78991bbd911609cf14f0f58954f37fdf32cb48ed..7375331c42462a226fb0d3648636e122a752d601 100644
+--- a/crates/horizon-client/src/ha_launcher/skins/library.rs
++++ b/crates/horizon-client/src/ha_launcher/skins/library.rs
+@@ -140,6 +140,29 @@ impl Library {
+         self.save(root)?;
+         Ok(id)
+     }
++    pub fn install_catalog(&mut self, root: &Path) -> Result<(), String> {
++        use base64::Engine as _;
++        #[derive(Deserialize)]
++        struct Preset {
++            title: String,
++            cape: bool,
++            png: String,
++        }
++        let stamp = root.join("horizon-looks-v1");
++        if stamp.is_file() {
++            return Ok(());
++        }
++        let items: Vec<Preset> = serde_json::from_str(include_str!("horizon-looks.json"))
++            .map_err(|_| "Could not read the built-in gallery.")?;
++        for preset in items {
++            let data = base64::engine::general_purpose::STANDARD
++                .decode(&preset.png)
++                .map_err(|_| "Could not read a built-in picture.")?;
++            let kind = if preset.cape { Kind::Cape } else { Kind::Skin };
++            self.import(root, &preset.title, kind, &data)?;
++        }
++        std::fs::write(stamp, []).map_err(|_| "Could not record the built-in gallery.".into())
++    }
+     pub fn import_file(&mut self, root: &Path, path: &Path, kind: Kind) -> Result<String, String> {
+         self.import(
+             root,
+diff --git a/crates/horizon-client/src/ha_launcher/wardrobe.rs b/crates/horizon-client/src/ha_launcher/wardrobe.rs
+index 698e176b7130004f835d9e7bc16e7e4022d24088..0ab3363de314c7c9122113ca1c5dda07798c9a29 100644
+--- a/crates/horizon-client/src/ha_launcher/wardrobe.rs
++++ b/crates/horizon-client/src/ha_launcher/wardrobe.rs
+@@ -21,6 +21,15 @@ use std::{
+     sync::mpsc,
+ };
+ 
++use crate::ha_launcher::public_looks;
++
++struct PublicLook {
++    key: String,
++    kind: Kind,
++    title: String,
++    texture: Result<(Vec<u8>, bool), String>,
++}
++
+ pub(super) enum CloudAction {
+     Upload,
+     Cape(usize),
+@@ -37,6 +46,7 @@ pub(super) struct Wardrobe {
+     cache: cloud::Cache,
+     pub view: [f32; 3],
+     worker: Option<mpsc::Receiver<(String, Result<(cloud::Cache, bool), String>)>>,
++    public: Option<mpsc::Receiver<PublicLook>>,
+     bitmap: Vec<([f32; 4], u32)>,
+     rect: [f32; 4],
+     fingers: std::collections::BTreeMap<u64, [f32; 2]>,
+@@ -53,8 +63,15 @@ impl Wardrobe {
+     pub fn new(home: &Path) -> Self {
+         let root = home.join("wardrobe");
+         let loaded = Library::load(&root);
++        let mut catalog_note = String::new();
++        let loaded = loaded.map(|mut gallery| {
++            if let Err(error) = gallery.install_catalog(&root) {
++                catalog_note = error;
++            }
++            gallery
++        });
+         let damaged = loaded.is_err();
+-        let note = loaded.as_ref().err().cloned().unwrap_or_default();
++        let note = loaded.as_ref().err().cloned().unwrap_or(catalog_note);
+         let mut value = Self {
+             root,
+             // Starling's prepared resources (the app's own files).
+@@ -68,6 +85,7 @@ impl Wardrobe {
+             camera: Default::default(),
+             cache: Default::default(),
+             worker: None,
++            public: None,
+             bitmap: vec![],
+             rect: [0.0; 4],
+             view: [0.0; 3],
+@@ -153,6 +171,7 @@ impl Wardrobe {
+         if self.key != key {
+             // A previous provider's in-flight result must not delay this profile's cloud load.
+             self.worker = None;
++            self.public = None;
+             self.fingers.clear();
+             self.key = key.clone();
+             self.provider = account.map(|a| a.provider);
+@@ -185,6 +204,8 @@ impl Wardrobe {
+         }
+     }
+     pub fn poll(&mut self) {
++        self.poll_public();
++
+         if let Some(result) = self
+             .default_worker
+             .as_ref()
+@@ -238,6 +259,77 @@ impl Wardrobe {
+             }
+         }
+     }
++    pub fn fetch_public(&mut self, provider: public_looks::Provider) {
++        if self.damaged || self.public.is_some() || crate::ha_launcher::documents::busy() {
++            return;
++        }
++        if self.name.is_empty() || self.key.is_empty() {
++            self.note = "Choose a player first in Accounts.".into();
++            return;
++        }
++        let (sender, receiver) = mpsc::channel();
++        self.public = Some(receiver);
++        self.note = format!("Looking up {} on {}…", self.name, provider.name());
++        let key = self.key.clone();
++        let name = self.name.clone();
++        let kind = self.kind();
++        std::thread::spawn(move || {
++            let texture = public_looks::fetch(provider, &name, kind == Kind::Cape);
++            let _ = sender.send(PublicLook {
++                key,
++                kind,
++                title: format!("{name} · {}", provider.name()),
++                texture,
++            });
++        });
++    }
++
++    fn poll_public(&mut self) {
++        let Some(receiver) = &self.public else {
++            return;
++        };
++        if crate::ha_launcher::documents::busy() {
++            return;
++        }
++        let result = match receiver.try_recv() {
++            Ok(value) => value,
++            Err(mpsc::TryRecvError::Empty) => return,
++            Err(mpsc::TryRecvError::Disconnected) => {
++                self.public = None;
++                self.note = "The texture lookup stopped. Try again.".into();
++                return;
++            }
++        };
++        self.public = None;
++        if result.key != self.key {
++            return;
++        }
++        self.reload();
++        if self.damaged {
++            return;
++        }
++        self.note = match result.texture.and_then(|(png, slim)| {
++            let id = self
++                .library
++                .import(&self.root, &result.title, result.kind, &png)?;
++            self.library
++                .select(&self.root, &self.key, &id, result.kind)?;
++            if result.kind == Kind::Skin {
++                self.library
++                    .selections
++                    .entry(self.key.clone())
++                    .or_default()
++                    .model = if slim { Model::Slim } else { Model::Classic };
++                self.library.save(&self.root)?;
++            }
++            Ok(())
++        }) {
++            Ok(()) => format!("Applied {} to this launcher and game.", result.title),
++            Err(error) => error,
++        };
++        self.preview();
++    }
++
+     fn kind(&self) -> Kind {
+         if self.capes { Kind::Cape } else { Kind::Skin }
+     }
+@@ -1055,7 +1147,19 @@ impl Wardrobe {
+             targets.push((r, action));
+         };
+ 
+-        let mut shown_items = 0usize;
++        let mut shown_items = 1usize;
++        if row >= list_start - 4.0 && row + card_h <= bottom + 4.0 {
++            draw_gallery_item(
++                ui,
++                targets,
++                row,
++                "Find a public look",
++                "Look up the selected player",
++                false,
++                Action::WardrobeSources,
++            );
++        }
++        row += card_step;
+ 
+         // Cloud Capes (when on Capes tab and signed into an account)
+         if self.capes && self.provider.is_some() {
+diff --git a/crates/horizon-client/src/starling_releases.rs b/crates/horizon-client/src/starling_releases.rs
+index 973ed14de346c83e1aa438253a8ed1afc6b34639..b1625a4d476d4d42be099d35704a131d00f099a3 100644
+--- a/crates/horizon-client/src/starling_releases.rs
++++ b/crates/horizon-client/src/starling_releases.rs
+@@ -1,19 +1,12 @@
+-//! Where Starling's releases come out, and what of a release is Starling's: for the update prompt
+-//! (game/update_offer.rs) and the native mod builds (game/native_builds.rs), on Android.
++//! Distribution APK updates and the separate upstream catalog for compatible native mods.
+ //!
+-//! Starling and Horizon Android are one project now, in the organisation's repository
+-//! (starling-client/starling); Starling's own (JuanLuci/starling) is where its releases came out
+-//! before, and still do until the merged one. Both are asked, the organisation's first, so an
+-//! install follows the releases wherever they come out. The organisation's repository also holds
+-//! Horizon Android's releases (its APKs are named after it) and preview builds of Starling
+-//! (`starling-preview-...`): only an APK named `starling-<version>-...` is an update.
+-
+ /// The repositories, as GitHub's API names them, the organisation's first.
+ pub const REPOSITORIES: [&str; 2] = ["starling-client/starling", "JuanLuci/starling"];
+ 
+-/// A repository's latest release, as GitHub's API serves it.
+-pub fn latest_url(repository: &str) -> String {
+-    format!("https://api.github.com/repos/{repository}/releases/latest")
++pub const DISTRIBUTION: &str = "mxsynry/cracked-horizon";
++
++pub fn releases_url() -> String {
++    format!("https://api.github.com/repos/{DISTRIBUTION}/releases?per_page=30")
+ }
+ 
+ /// A repository's release of native mod builds (native-mods.yml publishes to it).
+@@ -67,47 +60,56 @@ pub fn native_build_matches(about: &serde_json::Value, abi: &str) -> bool {
+     }
+ }
+ 
+-/// The release `latest` as an update when it has a newer APK for this process.
+-pub fn update_in(latest: &serde_json::Value, current: &str) -> Option<Update> {
+-    update_for_abi(latest, current, process_abi())
++/// Updates belong to the package installed by Horizon Offline's release workflow.
++pub fn update_in(releases: &serde_json::Value, current: &str) -> Option<Update> {
++    releases
++        .as_array()?
++        .iter()
++        .filter_map(|release| distribution_update(release, current))
++        .max_by_key(|release| {
++            release
++                .version
++                .split('.')
++                .map(|part| part.parse::<u32>().unwrap_or_default())
++                .collect::<Vec<_>>()
++        })
+ }
+ 
+-fn update_for_abi(latest: &serde_json::Value, current: &str, abi: &str) -> Option<Update> {
+-    let tag = latest["tag_name"].as_str()?;
+-    if !newer(tag, current) {
++fn distribution_update(release: &serde_json::Value, current: &str) -> Option<Update> {
++    const APK: &str = "Horizon-Starling-Android-arm64.apk";
++    if release["draft"] != false || release["prerelease"] != false {
++        return None;
++    }
++    let tag = release["tag_name"].as_str()?;
++    let version = tag.strip_prefix("launcher-v")?;
++    if version.split('.').count() != 3
++        || !version.split('.').all(|part| part.parse::<u32>().is_ok())
++        || !newer(version, current)
++    {
+         return None;
+     }
+-    let version = tag.trim_start_matches('v');
+-    let name = format!("starling-{version}-{abi}.apk");
+-    let apk = latest["assets"]
++    let apk = release["assets"]
+         .as_array()?
+         .iter()
+-        .find(|a| a["name"].as_str() == Some(name.as_str()))?;
++        .find(|asset| asset["name"] == APK)?;
++    let url = format!("https://github.com/{DISTRIBUTION}/releases/download/{tag}/{APK}");
++    if apk["browser_download_url"].as_str()? != url {
++        return None;
++    }
++    let sha256 = apk["digest"].as_str()?.strip_prefix("sha256:")?;
++    if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
++        return None;
++    }
++    let size = apk["size"].as_u64().filter(|size| *size > 0)?;
+     Some(Update {
+-        version: version.to_owned(),
+-        name: apk["name"].as_str()?.to_owned(),
+-        url: apk["browser_download_url"]
+-            .as_str()
+-            .filter(|u| u.starts_with("https://"))?
+-            .to_owned(),
+-        size: apk["size"].as_u64().unwrap_or(0),
+-        sha256: apk["digest"]
+-            .as_str()
+-            .and_then(|d| d.strip_prefix("sha256:"))
+-            .map(str::to_owned),
++        version: version.into(),
++        name: APK.into(),
++        url,
++        size,
++        sha256: Some(sha256.to_ascii_lowercase()),
+     })
+ }
+ 
+-/// The newest of the updates the repositories offer; the first of two of one version.
+-pub fn newest(updates: impl IntoIterator<Item = Update>) -> Option<Update> {
+-    updates
+-        .into_iter()
+-        .fold(None, |best: Option<Update>, u| match best {
+-            Some(b) if !newer(&u.version, &b.version) => Some(b),
+-            _ => Some(u),
+-        })
+-}
+-
+ /// Where Starling's own build service is: a file on the organisation's protected branch, so the
+ /// service can move without an update.
+ pub const BUILD_SERVER_URL: &str = "https://raw.githubusercontent.com/starling-client/starling/starling/packaging/android/build-server.txt";
+@@ -232,33 +234,33 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn updates_select_the_process_abi_even_when_another_apk_is_listed_first() {
+-        let all = json!({"tag_name":"v0.3.0", "assets":[
+-            asset("starling-0.3.0-arm64-v8a.apk"), asset("starling-0.3.0-armeabi-v7a.apk"),
+-            asset("starling-0.3.0-x86.apk"), asset("starling-0.3.0-x86_64.apk")
+-        ]});
+-        for abi in ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"] {
+-            assert_eq!(
+-                update_for_abi(&all, "0.2.3", abi).unwrap().name,
+-                format!("starling-0.3.0-{abi}.apk")
+-            );
+-        }
+-        let release = json!({"tag_name":"v0.3.0", "assets":[
+-            asset("starling-0.3.0-arm64-v8a.apk"), asset("starling-0.3.0-armeabi-v7a.apk")
+-        ]});
+-        assert_eq!(
+-            update_for_abi(&release, "0.2.3", "armeabi-v7a")
+-                .unwrap()
+-                .name,
+-            "starling-0.3.0-armeabi-v7a.apk"
+-        );
++    fn distribution_updates_use_the_published_starling_asset() {
++        let apk = "Horizon-Starling-Android-arm64.apk";
++        let record = |version: &str, draft: bool| {
++            let tag = format!("launcher-v{version}");
++            serde_json::json!({
++                "tag_name": tag, "draft": draft, "prerelease": false,
++                "assets": [{
++                    "name": apk, "size": 123,
++                    "browser_download_url": format!("https://github.com/{DISTRIBUTION}/releases/download/{tag}/{apk}"),
++                    "digest": format!("sha256:{}", "a".repeat(64))
++                }]
++            })
++        };
++        let release = record("0.7.2", false);
+         assert_eq!(
+-            update_for_abi(&release, "0.2.3", "arm64-v8a").unwrap().name,
+-            "starling-0.3.0-arm64-v8a.apk"
++            update_in(
++                &serde_json::json!([record("0.7.9", true), release, record("0.7.0", false)]),
++                "0.7.1"
++            )
++            .unwrap()
++            .version,
++            "0.7.2"
+         );
+-        let arm64_only =
+-            json!({"tag_name":"v0.3.0", "assets":[asset("starling-0.3.0-arm64-v8a.apk")]});
+-        assert!(update_for_abi(&arm64_only, "0.2.3", "armeabi-v7a").is_none());
++        assert!(update_in(&serde_json::json!([record("0.7.2", false)]), "0.7.2").is_none());
++        let mut unsigned_manifest = record("0.8.0", false);
++        unsigned_manifest["assets"][0]["digest"] = serde_json::Value::Null;
++        assert!(update_in(&serde_json::json!([unsigned_manifest]), "0.7.1").is_none());
+     }
+ 
+     #[test]
+@@ -319,50 +321,6 @@ mod tests {
+         assert!(!newer("v0.1.9", "0.2.0"));
+     }
+ 
+-    #[test]
+-    fn only_starlings_own_apk_is_an_update() {
+-        // Horizon Android's last release, the organisation's latest today: not Starling's.
+-        let horizon =
+-            json!({"tag_name": "v0.7.8", "assets": [asset("Horizon-Android-0.7.8-arm64-v8a.apk")]});
+-        assert_eq!(update_for_abi(&horizon, "0.2.2", "arm64-v8a"), None);
+-        // A preview build is another app, signed with another key.
+-        let preview = json!({"tag_name": "v0.8.0", "assets": [asset("starling-preview-0.8.0-arm64-v8a.apk")]});
+-        assert_eq!(update_for_abi(&preview, "0.2.2", "arm64-v8a"), None);
+-        let release = json!({"tag_name": "v0.8.0", "assets": [
+-            asset("starling-preview-0.8.0-arm64-v8a.apk"),
+-            asset("StarlingVisuals.zip"),
+-            asset("starling-0.8.0-arm64-v8a.apk"),
+-        ]});
+-        let update = update_for_abi(&release, "0.2.2", "arm64-v8a").unwrap();
+-        assert_eq!(update.version, "0.8.0");
+-        assert_eq!(update.name, "starling-0.8.0-arm64-v8a.apk");
+-        assert_eq!(update.sha256.as_deref(), Some("ab"));
+-        assert_eq!(
+-            update_for_abi(&release, "0.8.0", "arm64-v8a"),
+-            None,
+-            "not newer"
+-        );
+-    }
+-
+-    #[test]
+-    fn the_newest_repository_wins_and_a_tie_keeps_the_first() {
+-        let update = |version: &str, url: &str| Update {
+-            version: version.into(),
+-            name: format!("starling-{version}-arm64-v8a.apk"),
+-            url: url.into(),
+-            size: 1,
+-            sha256: None,
+-        };
+-        let org = update("0.8.0", "org");
+-        let own = update("0.2.3", "own");
+-        assert_eq!(newest([own.clone(), org.clone()]), Some(org.clone()));
+-        assert_eq!(
+-            newest([org.clone(), update("0.8.0", "own")]).unwrap().url,
+-            "org"
+-        );
+-        assert_eq!(newest([]), None);
+-    }
+-
+     #[test]
+     fn native_builds_merge_by_name_the_first_repository_first() {
+         let release = |base: &str| {
+diff --git a/packaging/android/java/io/github/juanluci/starling/StarlingActivity.java b/packaging/android/java/io/github/juanluci/starling/StarlingActivity.java
+index 9b90c6a329091fa6e610923a3d12dde6b9bdee91..0fad8575b84bf8b584069cf94e1925f13a784096 100644
+--- a/packaging/android/java/io/github/juanluci/starling/StarlingActivity.java
++++ b/packaging/android/java/io/github/juanluci/starling/StarlingActivity.java
+@@ -1005,8 +1005,7 @@ public class StarlingActivity extends NativeActivity {
+     /** Whether this is a release (signed with the release key, not debuggable): only a release
+      * can install the next one over itself. */
+     public boolean releaseBuild() {
+-        // APK updates from upstream have another identity and signing key.
+-        return getPackageName().equals("io.github.juanluci.starling")
++        return getPackageName().equals("dev.horizonoffline.starling")
+                 && (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0;
+     }
+ 
+@@ -1016,6 +1015,15 @@ public class StarlingActivity extends NativeActivity {
+      * offers to open the game again. False where no installer takes it.
+      */
+     public boolean installUpdate(String name) {
++        if (name == null || !name.matches("[A-Za-z0-9._-]+\\.apk")) return false;
++        String problem = dev.horizon.distribution.ApkUpdate.problem(
++                this, new File(new File(getFilesDir(), "updates"), name));
++        if (problem != null) {
++            runOnUiThread(() -> new android.app.AlertDialog.Builder(this)
++                    .setTitle("Update unavailable").setMessage(problem)
++                    .setPositiveButton(android.R.string.ok, null).show());
++            return false;
++        }
+         Intent intent = new Intent(Intent.ACTION_VIEW);
+         intent.setDataAndType(UpdateProvider.uri(getPackageName(), name), UpdateProvider.TYPE);
+         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);

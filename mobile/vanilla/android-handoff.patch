@@ -1,0 +1,50 @@
+diff --git a/app_pojavlauncher/src/main/AndroidManifest.xml b/app_pojavlauncher/src/main/AndroidManifest.xml
+index 43f41ae03089e84b569b7b4b4de16cddc439cde8..4ffd2f6b41d3914df8e2f150fe1f58ef6acfdf97 100644
+--- a/app_pojavlauncher/src/main/AndroidManifest.xml
++++ b/app_pojavlauncher/src/main/AndroidManifest.xml
+@@ -142,6 +142,7 @@
+         </service>
+     </application>
+     <queries>
++        <package android:name="dev.horizonoffline.starling" />
+         <package android:name="dev.horizon.android.dev" />
+         <package android:name="net.kdt.pojavlaunch.ffmpeg"/>
+     </queries>
+diff --git a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/MainMenuFragment.java b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/MainMenuFragment.java
+index 533a10727c7277d7ccdea31e26f5cf64b2554f65..6a49edf51ef21108fda945f98d9d125930e65221 100644
+--- a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/MainMenuFragment.java
++++ b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/fragments/MainMenuFragment.java
+@@ -60,14 +60,26 @@ public class MainMenuFragment extends Fragment {
+ 
+         mNewsButton.setText("Open Horizon");
+         mNewsButton.setOnClickListener(v -> {
+-            Intent horizon = requireContext().getPackageManager()
+-                    .getLaunchIntentForPackage("dev.horizon.android.dev");
+-            if (horizon == null) {
+-                Tools.dialog(requireContext(), "Horizon Mobile",
+-                        "Install Horizon-Mobile-Android-arm64.apk from Install-Horizon-Android.zip. This app runs Vanilla Java.");
+-                return;
++            android.content.pm.PackageManager packages = requireContext().getPackageManager();
++            Intent horizon = packages.getLaunchIntentForPackage("dev.horizon.android.dev");
++            Intent starling = packages.getLaunchIntentForPackage("dev.horizonoffline.starling");
++            if (horizon != null && starling != null) {
++                new AlertDialog.Builder(requireContext())
++                        .setTitle("Open native launcher")
++                        .setItems(new String[]{"Horizon Mobile", "Starling"}, (dialog, index) ->
++                                startActivity(index == 0 ? horizon : starling))
++                        .show();
++            } else if (horizon != null || starling != null) {
++                startActivity(horizon != null ? horizon : starling);
++            } else {
++                new AlertDialog.Builder(requireContext())
++                        .setTitle("Install Horizon Mobile")
++                        .setMessage("Choose Horizon Mobile or Starling from the Android downloads.")
++                        .setPositiveButton("View releases", (dialog, button) ->
++                                Tools.openURL(requireActivity(), "https://github.com/mxsynry/cracked-horizon/releases"))
++                        .setNegativeButton(android.R.string.cancel, null)
++                        .show();
+             }
+-            startActivity(horizon);
+         });
+         mDiscordButton.setOnClickListener(v -> Tools.openURL(requireActivity(), getString(R.string.discord_invite)));
+         mCustomControlButton.setOnClickListener(v -> startActivity(new Intent(requireContext(), CustomControlsActivity.class)));

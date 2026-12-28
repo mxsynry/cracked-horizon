@@ -1,0 +1,84 @@
+{
+  "android": [
+    {
+      "file": "mobile/shared/transfer.rs",
+      "path": "crates/horizon-client/src/android/mobile_library/mod.rs"
+    },
+    {
+      "file": "crates/horizon-port-pack/src/zip_intake.rs",
+      "path": "crates/horizon-client/src/android/mobile_library/zip_intake/mod.rs"
+    },
+    {
+      "file": "crates/horizon-port-pack/src/zip_intake/source.rs",
+      "path": "crates/horizon-client/src/android/mobile_library/zip_intake/source.rs"
+    },
+    {
+      "file": "crates/horizon-port-pack/src/zip_intake/tests.rs",
+      "path": "crates/horizon-client/src/android/mobile_library/zip_intake/tests.rs"
+    },
+    {
+      "file": "mobile/shared/ApkUpdate.java",
+      "path": "packaging/android/java/dev/horizon/distribution/ApkUpdate.java"
+    },
+    {
+      "file": "mobile/shared/public_looks.rs",
+      "path": "crates/horizon-client/src/android/public_looks.rs"
+    },
+    {
+      "file": "mobile/shared/looks.json",
+      "path": "launcher/src/skins/horizon-looks.json"
+    }
+  ],
+  "ios": [
+    {
+      "file": "mobile/shared/transfer.rs",
+      "path": "crates/horizon-ios-launcher/src/mobile_library/mod.rs"
+    },
+    {
+      "file": "crates/horizon-port-pack/src/zip_intake.rs",
+      "path": "crates/horizon-ios-launcher/src/mobile_library/zip_intake/mod.rs"
+    },
+    {
+      "file": "crates/horizon-port-pack/src/zip_intake/source.rs",
+      "path": "crates/horizon-ios-launcher/src/mobile_library/zip_intake/source.rs"
+    },
+    {
+      "file": "crates/horizon-port-pack/src/zip_intake/tests.rs",
+      "path": "crates/horizon-ios-launcher/src/mobile_library/zip_intake/tests.rs"
+    },
+    {
+      "file": "mobile/shared/looks.json",
+      "path": "packaging/ios/Launcher/skin-catalog.json"
+    }
+  ],
+  "starling": [
+    {
+      "file": "mobile/shared/transfer.rs",
+      "path": "crates/horizon-client/src/ha_launcher/mobile_library/mod.rs"
+    },
+    {
+      "file": "crates/horizon-port-pack/src/zip_intake.rs",
+      "path": "crates/horizon-client/src/ha_launcher/mobile_library/zip_intake/mod.rs"
+    },
+    {
+      "file": "crates/horizon-port-pack/src/zip_intake/source.rs",
+      "path": "crates/horizon-client/src/ha_launcher/mobile_library/zip_intake/source.rs"
+    },
+    {
+      "file": "crates/horizon-port-pack/src/zip_intake/tests.rs",
+      "path": "crates/horizon-client/src/ha_launcher/mobile_library/zip_intake/tests.rs"
+    },
+    {
+      "file": "mobile/shared/ApkUpdate.java",
+      "path": "packaging/android/java/dev/horizon/distribution/ApkUpdate.java"
+    },
+    {
+      "file": "mobile/shared/public_looks.rs",
+      "path": "crates/horizon-client/src/ha_launcher/public_looks.rs"
+    },
+    {
+      "file": "mobile/shared/looks.json",
+      "path": "crates/horizon-client/src/ha_launcher/skins/horizon-looks.json"
+    }
+  ]
+}

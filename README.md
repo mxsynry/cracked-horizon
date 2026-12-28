@@ -58,7 +58,7 @@ The rebuilt game lets a server decide whether to accept an offline player when i
 Extract the ZIP for your device. It contains two apps. **Open Horizon Mobile first** (`Horizon-Mobile-iOS-unsigned.ipa` or `Horizon-Mobile-Android-arm64.apk`). Install the Vanilla companion alongside it for Java Edition. Sign each IPA before installation. Java on iOS also needs a compatible JIT setup.
 
 - **iOS** — In **Play**, tap the account at the top right, enter a name and choose **Use offline**. Select **Game mode** at the top left. **Library** lists worlds, servers and screenshots.
-- **Android** — Select **Offline Profile** in the account picker. Open **Play → Vanilla** to switch modes.
+- **Android** — Select **Offline Players** in the account picker. Open **Play → Game mode** to switch modes.
 
 | Mode | What opens | Your saves |
 | --- | --- | --- |
@@ -68,7 +68,7 @@ Extract the ZIP for your device. It contains two apps. **Open Horizon Mobile fir
 
 Switching native profiles restarts the Android app. On iOS, close Horizon in the app switcher and reopen it. For Vanilla Java, select a release in Horizon and tap **Play** in the companion. The companion has its own offline accounts for installed versions.
 
-Both platforms support gyroscope aiming. iOS 26 adds native Liquid Glass controls. Starling is a separate Android app with its own profiles, touch controls, content browser and performance tools. [Compare features and see installation steps](docs/mobile-builds.md).
+Use **Library** to import worlds, back up profiles and save local friends. The mobile wardrobe includes skins, capes and public texture lookups. Both platforms support gyroscope aiming, and iOS 26 adds Liquid Glass controls. Starling is a separate Android app that opens the same Java companion. [Compare features and see installation steps](docs/mobile-builds.md).
 
 ## Move clients and servers
 

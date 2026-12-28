@@ -9,7 +9,7 @@ Open [Horizon mobile build](https://github.com/mxsynry/cracked-horizon/actions/w
 | Device | Native launcher | Optional Java companion |
 | --- | --- | --- |
 | Android ARM64 | `Horizon-Mobile-Android-arm64.apk` | `Horizon-Vanilla-Android.apk` |
-| Android ARM64, Starling | `Horizon-Starling-Android-arm64.apk` | — |
+| Android ARM64, Starling | `Horizon-Starling-Android-arm64.apk` | `Horizon-Vanilla-Android.apk` |
 | iPhone or iPad | `Horizon-Mobile-iOS-unsigned.ipa` | `Horizon-Vanilla-iOS.ipa` |
 
 Extract the ZIP. Install **Horizon Mobile** first. Add the Vanilla app if you want Java Edition. Sign both IPAs for the device and keep the companion’s URL scheme. Use the same signing identity for future updates to retain app data. Back up worlds before uninstalling any app.
@@ -19,18 +19,18 @@ Set the repository variable `HORIZON_MSA_CLIENT_ID` to configure Microsoft sign-
 ## Start without a Microsoft account
 
 - On iOS, open Horizon Mobile, tap the profile in the upper right of **Play**, enter a player name and tap **Use offline**. Switch between saved names by tapping one. Swipe to remove a name. Worlds stay in the game folder. The regular and clean profiles keep separate lists of names. Use **Import prepared Horizon ZIP** on Play for compatible prepared game files.
-- On Android, choose **Offline Profile** in the account picker and save a player name.
+- On Android, choose **Offline Players** in the account picker and save a player name.
 - In the Vanilla app, choose **Add offline player** on iOS or **Offline player** on Android. Use 3–16 letters, digits or underscores. Offline play needs the selected Java version, libraries, assets and a compatible runtime installed. A new installation can still require a connection and an account with access to the game.
 
 The install ZIP contains the apps. A prepared game ZIP contains data for the native engine. Keep these files separate.
 
 ## Choose a mode
 
-In Horizon Mobile, open **Play → Game mode** on iOS or **Play → Vanilla** on Android. The menu is available before the native game files are installed.
+In Horizon Mobile, open **Play → Game mode** on Horizon Mobile or Starling. The menu is available before the native game files are installed.
 
 - **Horizon** opens the normal native profile. **Clean Horizon** uses its own options and worlds under `clean-horizon`, skips installed mods and starts without external shader or resource packs. Native profiles share the base game files. Keep the normal profile for modded worlds. Android restarts when switching. On iOS close the app from the app switcher and reopen it after selecting a different profile. To cancel a pending switch, select the current profile again.
 - **Vanilla Java** shows a list of official releases. Selecting one opens the companion and selects a matching unmodded profile. Check the selected version and tap **Play** there. The first run may need a network connection, game files, an account and a compatible Java runtime. On iOS the Java runtime also needs JIT support. Compatibility depends on the phone, renderer and version. The release picker records the last selection.
-- If the companion is missing, choose the download button or open an installed Amethyst and select the release there yourself. Stock Amethyst and Amethyst Offline do not read the release ID. The two launchers manage accounts separately. Horizon sends only the release ID. It never exports worlds or session credentials.
+- If the companion is missing, choose the download button or open an installed Amethyst and select the release there yourself. Stock Amethyst and Amethyst Offline do not read the release ID. The launchers manage accounts separately. The handoff sends the release ID. Use Library to move native worlds or back up a profile.
 
 ### Build the Java companions separately
 
@@ -47,18 +47,22 @@ The receiving apps accept only `horizonvanilla://play/<release>` entries from [t
 
 ## How mobile compares with desktop
 
-| Feature | Desktop | Horizon Mobile for iOS | Horizon Mobile for Android |
+| Feature | Desktop | Horizon Mobile for iOS | Horizon Mobile for Android and Starling |
 | --- | --- | --- | --- |
-| Native game | Managed builds and instances | Horizon and Clean Horizon | Horizon and Clean Horizon |
-| Vanilla Java | Built-in instance and Java manager | Release picker opens the iOS companion | Release picker opens the Android companion with local mod and modpack tools |
-| Local accounts | Saved players and shared looks | Saved players per native profile and optional Minecraft portraits | Offline profile picker and mobile wardrobe |
-| Worlds and servers | Local worlds, saved servers, local friends and HorizonX hosting | Library with worlds, servers and screenshots | Native game menus and direct server selection |
-| Add-ons | Desktop mod, pack and shader tools | Add-ons and Modrinth search | Android mod, resource pack and shader catalogs |
-| Input | Keyboard, mouse and controller | Touch layout, haptics and gyroscope | Touch layouts and motion sensor fallbacks |
+| Native game | Managed builds and instances | Horizon and Clean Horizon | Horizon and Clean Horizon in Horizon Mobile, Horizon profiles in Starling |
+| Java Edition | Built-in instance and Java manager | Release picker opens the iOS companion with its own profiles and runtimes | Release picker opens the Android companion with its own profiles, Java runtime manager and modpack tools |
+| Local accounts and appearance | Saved profiles, wardrobe and cosmetic effects | Saved profiles, PNG skins and capes, public texture lookup and local catalog | Saved profiles, PNG skins and capes, public texture lookup and local catalog |
+| Worlds and multiplayer | Local worlds, saved servers, local friends and HorizonX hosting | Library with worlds, servers, local friends, backups and screenshots | Game world and server menus plus Library for local friends, backups and file management |
+| Add-ons | Mod, pack and shader tools | Modrinth catalog and local file import | Native mod, resource pack and shader catalogs |
+| Input | Keyboard, mouse and controller | Touch layout, haptics, gyroscope and Liquid Glass on iOS 26 | Touch layouts, controller support and motion sensor diagnostics |
 
-HorizonX hosting, desktop local friends and the full desktop cosmetics catalog are desktop features. Mobile apps have separate data folders. Switching between the native and Java apps does not transfer accounts, skins, mods or saves.
+**Library** imports compatible world ZIPs, native instances and portable archives into a separate profile. Choose **Back up profile** to write a Horizon **.hfmc** or Sunrise **.sfmc** archive. It includes worlds, player records, packs and profile settings. A mobile backup leaves credentials and executable mods with the installation. Java modpacks and HorizonX server backups open in their respective apps.
 
-On iOS, **Show public Minecraft heads** looks up visible player names with Mojang. Enable it if you want public portraits in the launcher. It leaves the in-game skin unchanged. The frame rate, haptics and sprint settings apply to native play.
+Save friends by name with an optional server address. Select a friend with an address to join through the normal server connection. Friends are stored per game profile. The server decides whether guests can join.
+
+Use **Skins and capes** on iOS or **Wardrobe** on Android to equip a catalog image, import a PNG or look up a public appearance from Minecraft, Ely.by, Laby.net, or TLauncher. Your launcher and local game use the selection. Other players see the textures available to their own client or server. On iOS, **Show public Minecraft heads** also lets Mojang lookups fill in launcher portraits for names without a local skin.
+
+Native instance archives let you share worlds among mobile apps and desktop. The Java companion uses its own version-specific folders. Desktop runs HorizonX hosting and the full desktop effects catalog.
 
 ## Controls and compatibility
 
@@ -90,7 +94,7 @@ The table compares the reviewed mobile branches to the upstream revision used du
 
 The Android and iOS input patches also carry the desktop Toggle Sprint fix. `mobile/sources.json` records exact source revisions and links to the changes. Each build information archive records the distribution commit and includes the patches and upstream notices. [Mobile source pins](../mobile/sources.json)
 
-Android release APKs use the development package ID. Set `ANDROID_DEV_KEYSTORE_BASE64` to a persistent debug keystore with the `androiddebugkey` alias and `android` passwords to sign successive APKs with the same identity. GitHub generates a temporary identity when the secret is empty. The iOS IPA needs signing with an Apple provisioning profile for device installation.
+Horizon Mobile Android uses its existing development package ID. Starling and the Java companion have their own IDs. Set `ANDROID_DEV_KEYSTORE_BASE64` to a persistent debug keystore with the `androiddebugkey` alias and `android` passwords to sign successive APKs with the same identity. GitHub generates a temporary identity when the secret is empty. If Android reports a signing mismatch, export a profile backup from the existing app and keep it in Files before changing installations. The iOS IPA needs signing with an Apple provisioning profile for device installation.
 
 ## HorizonsX server engine
 

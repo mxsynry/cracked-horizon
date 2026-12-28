@@ -1,11 +1,11 @@
-## Horizon Offline 0.7.1
+## Horizon Offline 0.7.2
 
 ### Phones and tablets
 
-- Download **Install-Horizon-iOS.zip** or **Install-Horizon-Android.zip** and open **Horizon Mobile** first. Each package includes the native game and a separate Vanilla Java companion. Sign both IPAs if you install both. Java on iOS needs a compatible JIT setup.
-- On iPhone or iPad, tap your profile on **Play** to save an offline name. **Library** opens worlds, servers and screenshots. **Play → Game mode** switches between Horizon, Clean Horizon and Java Edition. You can import prepared game files from a ZIP.
-- On Android, open **Play → Vanilla** to choose a mode. Both Java companions now let you choose an offline name for installed versions and return to Horizon.
-- Mobile update checks follow Horizon Offline releases. The Android updater checks the native APK filename and SHA-256 digest.
+- Open **Play → Game mode** to choose a native profile or a Java release. **Install-Horizon-iOS.zip** and **Install-Horizon-Android.zip** contain Horizon Mobile and the Vanilla Java companion. Starling can open the same Android companion.
+- Use **Library** to import worlds and compatible client archives into a separate profile. Back up worlds, player records and settings in **.hfmc** or **.sfmc** format. Add local friends by name and save a server address for quick joining.
+- Manage saved offline names in **Accounts**. The mobile wardrobe includes 36 skins and capes, PNG imports, and public lookups from Minecraft, Ely.by, Laby.net and TLauncher. iPhone and iPad also support importing add-ons from Files.
+- Android checks package identity, signing compatibility and version before opening an APK update. Starling checks Horizon Offline’s releases for its own ARM64 APK. Android shows which motion sensor it can use. Liquid Glass is available on iOS 26.
 
 ### Desktop and hosting
 
