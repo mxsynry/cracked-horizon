@@ -58,6 +58,7 @@ pub(super) enum Field {
     Command,
     AddPlayer,
     OfflineName,
+    MicrosoftClientId,
     SkinUsername,
     FriendName,
     FriendAddress,
@@ -1326,6 +1327,7 @@ impl Launcher {
             Field::AddPlayer => self.add_player(),
             Field::FriendName | Field::FriendAddress => self.save_friend(),
             Field::OfflineName => self.add_offline_name(),
+            Field::MicrosoftClientId => self.save_microsoft_setup(false),
             Field::Motd => {
                 let motd = self.servers.value(Field::Motd).trim().to_string();
                 if motd.is_empty() {

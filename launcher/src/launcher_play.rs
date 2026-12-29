@@ -781,6 +781,11 @@ impl Launcher {
 
     pub(crate) fn begin_sign_in(&mut self, target: Option<account::Account>) {
         self.cancel_sign_in();
+        self.saved_microsoft_client_id = account::saved_client_id();
+        if !self.microsoft_configured() {
+            self.open_microsoft_setup();
+            return;
+        }
         // The code page offers a private window: find the default browser meanwhile.
         std::thread::spawn(|| {
             horizon_launcher::private_window::detected();

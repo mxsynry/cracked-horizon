@@ -44,6 +44,10 @@ on:
         description: Create a draft GitHub release after every platform passes
         type: boolean
         default: true
+      microsoft_client_id:
+        description: Approved Microsoft Application (client) ID for desktop and iOS
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -122,7 +126,7 @@ jobs:
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
       TARGET: ${{ matrix.target }}
-      HORIZON_MSA_CLIENT_ID: ${{ vars.HORIZON_MSA_CLIENT_ID }}
+      HORIZON_MSA_CLIENT_ID: ${{ inputs.microsoft_client_id || vars.HORIZON_MSA_CLIENT_ID }}
       HORIZON_CURSEFORGE_API_KEY: ${{ github.event_name != 'pull_request' && secrets.HORIZON_CURSEFORGE_API_KEY || '' }}
       BIN: ${{ matrix.target && format('target/{0}/release/{1}', matrix.target, matrix.binary) || format('target/release/{0}', matrix.binary) }}
       PACKAGE: ${{ matrix.name }}
@@ -273,6 +277,7 @@ jobs:
     with:
       platform: both
       companions: true
+      microsoft_client_id: ${{ inputs.microsoft_client_id }}
     secrets:
       ANDROID_DEV_KEYSTORE_BASE64: ${{ github.event_name != 'pull_request' && secrets.ANDROID_DEV_KEYSTORE_BASE64 || '' }}
 

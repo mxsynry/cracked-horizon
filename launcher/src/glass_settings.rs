@@ -12,6 +12,7 @@ use super::*;
 use crate::glass_ui::{self as ui, white};
 use horizon_theme::glass::{ink, radius};
 
+const ACCOUNTS: usize = 2;
 /// The list's entries: name and icon. The settings sections, in the mockup's order.
 const SECTIONS: [(&str, &str); 10] = [
     ("General", "sliders-horizontal"),
@@ -50,6 +51,8 @@ const INDEX: [&[&str]; 10] = [
     &[
         "Microsoft account",
         "Sign in with Microsoft",
+        "Microsoft sign-in setup",
+        "Application (client) ID",
         "Sign out",
         "Play as",
         "Skin",
@@ -193,6 +196,14 @@ fn note(s: &str) -> Option<AnyElement> {
 }
 
 impl Launcher {
+    pub(crate) fn open_microsoft_setup(&mut self) {
+        self.owner_screen_open = false;
+        self.go(Page::Settings);
+        self.init_microsoft_setup();
+        self.settings_query.set(String::new());
+        self.settings_pane.scroll_to_top_of_item(ACCOUNTS);
+    }
+
     pub(super) fn glass_settings(&mut self, b: Built, cx: &mut Context<Self>) -> Div {
         if crate::glass_storage::count_now(
             self.storage_report.is_some(),

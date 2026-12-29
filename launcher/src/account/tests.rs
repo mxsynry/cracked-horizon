@@ -1345,18 +1345,57 @@ fn session_files_are_private_and_complete() {
 
 #[test]
 fn client_id_is_configuration() {
-    // The run-time variable overrides; empty means not configured.
-    std::env::set_var("HORIZON_MSA_CLIENT_ID", " ");
-    assert_eq!(client_id(), None);
-    std::env::set_var(
-        "HORIZON_MSA_CLIENT_ID",
-        "00000000-1111-2222-3333-444444444444",
-    );
+    let cases = [
+        (Some(" "), Some("saved"), Some("built"), None),
+        (
+            Some(" runtime "),
+            Some("saved"),
+            Some("built"),
+            Some("runtime"),
+        ),
+        (None, Some("saved"), Some("built"), Some("saved")),
+        (None, None, Some(" built "), Some("built")),
+        (None, None, Some(" "), None),
+        (None, None, None, None),
+    ];
+    for (runtime, saved, built, expected) in cases {
+        assert_eq!(
+            resolve_client_id(runtime, saved, built).as_deref(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn microsoft_client_id_can_be_saved_updated_and_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("microsoft-client-id");
+    let id = "00000000-1111-2222-3333-abcdefabcdef";
+    assert_eq!(read_client_id(&path), None);
     assert_eq!(
-        client_id().as_deref(),
-        Some("00000000-1111-2222-3333-444444444444")
+        write_client_id(&path, Some(&format!(" {}\n", id.to_ascii_uppercase())))
+            .unwrap()
+            .as_deref(),
+        Some(id)
     );
-    std::env::remove_var("HORIZON_MSA_CLIENT_ID");
+    for bad in [
+        "",
+        "client-secret",
+        "00000000-0000-0000-0000-000000000000",
+        &id.replace('-', "x"),
+    ] {
+        assert_eq!(
+            write_client_id(&path, Some(bad)),
+            Err(CLIENT_ID_FORMAT.into())
+        );
+        assert_eq!(read_client_id(&path).as_deref(), Some(id));
+    }
+    let new_id = "12345678-1234-1234-1234-123456789abc";
+    write_client_id(&path, Some(new_id)).unwrap();
+    assert_eq!(read_client_id(&path).as_deref(), Some(new_id));
+    assert_eq!(write_client_id(&path, None), Ok(None));
+    assert_eq!(write_client_id(&path, None), Ok(None));
+    assert_eq!(read_client_id(&path), None);
 }
 
 #[test]

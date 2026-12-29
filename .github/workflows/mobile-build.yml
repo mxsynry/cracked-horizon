@@ -9,6 +9,9 @@ on:
       companions:
         type: boolean
         default: true
+      microsoft_client_id:
+        type: string
+        required: false
     secrets:
       ANDROID_DEV_KEYSTORE_BASE64:
         required: false
@@ -23,6 +26,10 @@ on:
         description: Also build the Vanilla Java companions
         type: boolean
         default: true
+      microsoft_client_id:
+        description: Approved Microsoft Application (client) ID for native iOS
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -250,7 +257,7 @@ jobs:
     env:
       IOS_TARGET: aarch64-apple-ios
       IPHONEOS_DEPLOYMENT_TARGET: '16.0'
-      HORIZON_MSA_CLIENT_ID: ${{ vars.HORIZON_MSA_CLIENT_ID }}
+      HORIZON_MSA_CLIENT_ID: ${{ inputs.microsoft_client_id || vars.HORIZON_MSA_CLIENT_ID }}
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       CARGO_PROFILE_RELEASE_LTO: 'false'

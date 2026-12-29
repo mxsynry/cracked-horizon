@@ -260,7 +260,7 @@ impl Launcher {
             )),
         };
         // The top bar shows who plays. A row points an offline player to account settings.
-        if !t.glass && self.accounts.selected().is_none() && account::client_id().is_some() {
+        if !t.glass && self.accounts.selected().is_none() {
             rows = rows.child(index_row(
                 5,
                 tr("Playing offline"),

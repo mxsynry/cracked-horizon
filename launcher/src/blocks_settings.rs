@@ -641,7 +641,8 @@ impl Launcher {
             action,
             &t,
         ));
-        (rows, n)
+        let setup = self.microsoft_app_setup(cx);
+        (rows.children(setup.map(|setup| setup.mt(px(12.)))), n)
     }
 
     /// The Microsoft accounts signed in here: each one's head, name and state, Play as,
@@ -792,13 +793,15 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> (String, Div, Option<AnyElement>) {
         let t = self.theme;
-        let configured = account::client_id().is_some();
+        let configured = self.microsoft_configured();
         let busy = matches!(
             self.sign_in_state,
             Some(SignInState::Starting | SignInState::Code(_) | SignInState::Working(_))
         );
         let detail = match &self.sign_in_state {
-            _ if !configured => div().child(tr(account::NOT_CONFIGURED)),
+            _ if !configured => div().child(tr(
+                "Microsoft sign-in needs an Application (client) ID. You can still play offline.",
+            )),
             Some(SignInState::Starting) => div().child(tr("Asking Microsoft…")),
             Some(SignInState::Working(phase)) => div().child(tr(phase.label())),
             Some(SignInState::Code(code)) => div()

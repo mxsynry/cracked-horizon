@@ -5,15 +5,18 @@ Horizon signs players in with their Microsoft account in the launcher and joins 
 to play with a session. Offline names work for single-player, LAN and offline-mode servers without
 a Microsoft account. The launcher can download pinned game files without signing in.
 
-## What Ludovic registers (needs his accounts)
+## Set up Microsoft sign-in
 
-Nothing below can be done by an agent: the app registrations belong to Ludovic. A build without
-the client ID can't sign in to Microsoft ("This build of the launcher has no Microsoft sign-in");
-offline profiles still work. Release builds have the client ID.
+On desktop, open **Settings → Accounts** and enter your approved **Application (client) ID**.
+Choose **Save client ID**, then **Sign in with Microsoft**. If the launcher already has a client
+ID, expand **Microsoft sign-in setup** to change it. **Remove saved ID** falls back to the ID
+embedded in the build, if present. Offline profiles are available throughout setup.
+
+### Register a public client for your distribution
 
 1. **Azure app registration** (https://portal.azure.com → Microsoft Entra ID → App registrations →
    New registration):
-   - Name: `Horizon` (shown to players on the Microsoft consent page).
+   - Name: your launcher's name, as shown on the Microsoft consent page.
    - Supported account types: **Personal Microsoft accounts only** (Minecraft accounts are
      consumer accounts; the launcher uses the `consumers` tenant).
    - Redirect URI: none needed for the device-code flow. If the form insists, add a
@@ -26,16 +29,16 @@ offline profiles still work. Release builds have the client ID.
 2. **Minecraft API access** (Mojang): new Azure apps are refused by
    `api.minecraftservices.com/authentication/login_with_xbox` (HTTP 403, "Invalid app registration")
    until Mojang approves them. Apply with the form linked from https://aka.ms/mce-reviewappid
-   (Minecraft Java "App ID review"), giving the client ID above, the app name, the project URL
-   (https://github.com/horizon-rust/horizon) and a short description ("open-source Minecraft Java
-   Edition client written in Rust; signs players in to join online-mode servers"). Approval takes
-   days to weeks; sign-in fails at the Minecraft step with "This app is not approved by Mojang yet"
-   until then.
+   (Minecraft Java "App ID review"), giving the client ID, your app name, your project URL, and a
+   description of how your launcher uses the services. Minecraft sign-in requires approval.
 3. **Where the ID goes**:
-   - Release builds: the GitHub repository variable (not a secret: client IDs are public)
-     `HORIZON_MSA_CLIENT_ID`; the launcher's build reads it with `option_env!` at compile time.
-   - Any build, at run time: the environment variable `HORIZON_MSA_CLIENT_ID` overrides the built-in
-     value (empty or unset = not configured).
+   - Set the GitHub Actions repository variable `HORIZON_MSA_CLIENT_ID` for repeatable desktop and
+     native iOS builds. For a manual **launcher compile** run, **Approved Microsoft Application
+     (client) ID for desktop and iOS** takes precedence over that variable. IDs are public. The
+     launcher uses public client flows without a secret.
+   - On desktop, a saved ID takes precedence over the build default and also applies to the CLI.
+     Set the runtime `HORIZON_MSA_CLIENT_ID` environment variable to override both. An explicitly
+     empty runtime value disables sign-in until the override is removed and the launcher restarted.
 
 Never use another application's client ID (the official launcher's or another launcher's). The same
 holds the other way: forks and derived launchers may not use Horizon's (docs/forking.md#microsoft-sign-in-in-a-fork).

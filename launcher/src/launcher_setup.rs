@@ -226,6 +226,9 @@ impl Launcher {
             auth_next: 0,
             sign_in: None,
             sign_in_state: None,
+            saved_microsoft_client_id: account::saved_client_id(),
+            microsoft_setup_open: false,
+            microsoft_setup_error: None,
             keychain: None,
             owner: None,
             owner_screen_open: false,
@@ -441,6 +444,9 @@ impl Launcher {
     }
 
     pub(crate) fn go(&mut self, page: Page) {
+        if page == Page::Settings {
+            self.saved_microsoft_client_id = account::saved_client_id();
+        }
         // The CLI or another window may have changed the accounts: read them again (a small
         // file, once a switch).
         self.accounts = Accounts::load();

@@ -9,8 +9,7 @@
 //! Microsoft account sessions require ownership. Offline profiles start without a session.
 //! The game binary itself, its harnesses and the servers don't go through the launcher's gate.
 //!
-//! The Azure app (client ID) is Horizon's own and is configuration: `HORIZON_MSA_CLIENT_ID` at
-//! build time, or at run time to override it. Without one, sign-in says it is not configured.
+//! The Microsoft public client can be set in Accounts or supplied through `HORIZON_MSA_CLIENT_ID`.
 pub mod session;
 
 use serde_json::{json, Value};
@@ -23,7 +22,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// The keychain service name every secret is stored under.
 pub const SERVICE: &str = "dev.playhorizon.launcher";
 const SCOPE: &str = "XboxLive.signin offline_access";
-pub const NOT_CONFIGURED: &str = "Microsoft sign-in is unavailable in this build (HORIZON_MSA_CLIENT_ID). You can still play offline.";
+pub const NOT_CONFIGURED: &str =
+    "Set up Microsoft sign-in in Settings → Accounts. You can still play offline.";
+pub const CLIENT_ID_FORMAT: &str = "Enter a valid Microsoft Application (client) ID.";
 /// What an authenticated session request says when no account owns Minecraft.
 pub const NEEDS_OWNER: &str =
     "Sign in with a Microsoft account that owns Minecraft: Java Edition for authenticated online play";
@@ -34,14 +35,79 @@ const SIGN_IN_AGAIN: &str = "This Microsoft account is offline. Re-sign in to re
 /// The Minecraft token is renewed when it has less than this left.
 const RENEW_BEFORE: u64 = 3600;
 
-/// The configured Azure app, if any: the run-time variable wins over the build-time one, and an
-/// empty value means none.
+/// The environment takes precedence over the saved ID and the build default. An explicit empty
+/// environment value disables sign-in.
 pub fn client_id() -> Option<String> {
-    std::env::var("HORIZON_MSA_CLIENT_ID")
-        .ok()
-        .or_else(|| option_env!("HORIZON_MSA_CLIENT_ID").map(str::to_owned))
-        .map(|id| id.trim().to_owned())
+    client_id_with_saved(saved_client_id().as_deref())
+}
+
+pub fn client_id_override() -> Option<String> {
+    std::env::var("HORIZON_MSA_CLIENT_ID").ok()
+}
+
+pub fn client_id_with_saved(saved: Option<&str>) -> Option<String> {
+    resolve_client_id(
+        client_id_override().as_deref(),
+        saved,
+        option_env!("HORIZON_MSA_CLIENT_ID"),
+    )
+}
+
+fn resolve_client_id(
+    runtime: Option<&str>,
+    saved: Option<&str>,
+    built: Option<&str>,
+) -> Option<String> {
+    runtime
+        .or(saved)
+        .or(built)
+        .map(str::trim)
         .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+pub fn saved_client_id() -> Option<String> {
+    read_client_id(&client_id_path())
+}
+
+pub fn save_client_id(id: Option<&str>) -> Result<Option<String>, String> {
+    write_client_id(&client_id_path(), id)
+}
+
+fn client_id_path() -> PathBuf {
+    crate::backend::data_dir().join("microsoft-client-id")
+}
+
+fn normalize_client_id(id: &str) -> Option<String> {
+    let id = id.trim();
+    (id.len() == 36
+        && id != "00000000-0000-0000-0000-000000000000"
+        && id.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        }))
+    .then(|| id.to_ascii_lowercase())
+}
+
+fn read_client_id(path: &Path) -> Option<String> {
+    normalize_client_id(&std::fs::read_to_string(path).ok()?)
+}
+
+fn write_client_id(path: &Path, id: Option<&str>) -> Result<Option<String>, String> {
+    let Some(id) = id else {
+        return match std::fs::remove_file(path) {
+            Ok(()) => Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.to_string()),
+        };
+    };
+    let id = normalize_client_id(id).ok_or(CLIENT_ID_FORMAT)?;
+    let dir = path.parent().ok_or("Missing launcher data folder.")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut file, id.as_bytes()).map_err(|e| e.to_string())?;
+    file.persist(path).map_err(|e| e.error.to_string())?;
+    Ok(Some(id))
 }
 
 /// Where the requests go: the real services, or a mock in tests.

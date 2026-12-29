@@ -1,4 +1,7 @@
-## Horizon Offline 0.7.2
+## Horizon Offline 0.7.3
+
+- Set up Microsoft sign-in on desktop under **Settings → Accounts** with an approved Application
+  (client) ID. Desktop and native iOS builds can also receive the ID from **launcher compile**.
 
 ### Phones and tablets
 

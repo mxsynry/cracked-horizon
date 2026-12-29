@@ -64,5 +64,5 @@ only. They do not pass to forks, ports or derived launchers, whatever their lice
 - Horizon may restrict, rotate or revoke its client ID at any time, which breaks every build that
   uses it, and reports misuse to Microsoft, Mojang and the hosting platform.
 
-A build made from source without a client ID of its own says that sign-in is not configured; that is
-the expected state for a fork until its own app is approved.
+Once the fork's App ID is approved, enter it under **Settings → Accounts** on desktop or supply
+it to the build workflow as described in [Microsoft account sign-in](microsoft-account.md).

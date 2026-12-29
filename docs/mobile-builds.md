@@ -14,7 +14,7 @@ Open [Horizon mobile build](https://github.com/mxsynry/cracked-horizon/actions/w
 
 Extract the ZIP. Install **Horizon Mobile** first. Add the Vanilla app if you want Java Edition. Sign both IPAs for the device and keep the companion’s URL scheme. Use the same signing identity for future updates to retain app data. Back up worlds before uninstalling any app.
 
-Set the repository variable `HORIZON_MSA_CLIENT_ID` to configure Microsoft sign-in for the iOS launcher. The IPA builds with sign-in unconfigured when the variable is empty.
+Set the repository variable `HORIZON_MSA_CLIENT_ID` to configure Microsoft sign-in for the native iOS launcher. A manual run can supply **Approved Microsoft Application (client) ID for native iOS**. This input takes precedence over the repository variable. Without an ID the IPA supports offline profiles. [Microsoft app registration](microsoft-account.md#register-a-public-client-for-your-distribution)
 
 ## Start without a Microsoft account
 

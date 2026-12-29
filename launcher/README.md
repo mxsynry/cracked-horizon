@@ -535,9 +535,9 @@ Tailscale access token never goes to that file: without a keychain it lasts unti
 closes. When the game starts, it gets the session in a private file it
 deletes as soon as it has read it. Sign out removes the tokens.
 
-Sign-in needs Horizon's own Azure app registration: its client ID is built in from
-`HORIZON_MSA_CLIENT_ID` (and `HORIZON_MSA_CLIENT_ID` at run time overrides it; empty = not
-configured). How it works: [docs/microsoft-account.md](../docs/microsoft-account.md).
+Microsoft sign-in uses the distribution's approved public client ID. Set it under **Settings →
+Accounts** or supply it through `HORIZON_MSA_CLIENT_ID` at build time. A runtime value of
+`HORIZON_MSA_CLIENT_ID` takes precedence over both. [Microsoft account sign-in](../docs/microsoft-account.md)
 
 ## Logs and crash reports
 

@@ -315,7 +315,7 @@ impl Launcher {
             (div(), 0)
         };
         let (title, detail, action) = self.sign_in_parts(cx);
-        let configured = account::client_id().is_some();
+        let configured = self.microsoft_configured();
         let idle = self.sign_in_state.is_none()
             || matches!(self.sign_in_state, Some(SignInState::Done(_)));
         let first = !has_accounts && self.sign_in_target.is_none();
@@ -371,6 +371,7 @@ impl Launcher {
         } else {
             action.map(|a| div().mt(px(20.)).child(a).into_any_element())
         };
+        let setup = self.microsoft_app_setup(cx);
         div()
             .flex()
             .flex_col()
@@ -400,6 +401,7 @@ impl Launcher {
                     .child(note),
             )
             .children(button)
+            .children(setup.map(|setup| setup.mt(px(16.))))
             .when(configured, |d| {
                 d.child(
                     ui::text(12., FontWeight::NORMAL, 0.45)
@@ -411,5 +413,122 @@ impl Launcher {
                         )),
                 )
             })
+    }
+
+    pub(crate) fn microsoft_configured(&self) -> bool {
+        account::client_id_with_saved(self.saved_microsoft_client_id.as_deref()).is_some()
+    }
+
+    pub(crate) fn init_microsoft_setup(&mut self) {
+        self.microsoft_setup_open = true;
+        self.microsoft_setup_error = None;
+        self.servers
+            .text(Field::MicrosoftClientId)
+            .set(self.saved_microsoft_client_id.clone().unwrap_or_default());
+    }
+
+    pub(crate) fn save_microsoft_setup(&mut self, reset: bool) {
+        if account::client_id_override().is_some() {
+            return;
+        }
+        let id = (!reset).then(|| self.servers.value(Field::MicrosoftClientId).to_owned());
+        match account::save_client_id(id.as_deref()) {
+            Ok(saved) => {
+                self.saved_microsoft_client_id = saved;
+                self.init_microsoft_setup();
+                self.microsoft_setup_open = false;
+                self.auth_checked = None;
+                self.cancel_sign_in();
+            }
+            Err(e) if e == account::CLIENT_ID_FORMAT => {
+                self.microsoft_setup_error = Some(tr(account::CLIENT_ID_FORMAT).to_owned());
+            }
+            Err(e) => {
+                self.microsoft_setup_error = Some(trf(
+                    "Could not update the Microsoft client ID. {error}",
+                    &[("error", &e)],
+                ));
+            }
+        }
+    }
+
+    pub(crate) fn microsoft_app_setup(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        if matches!(
+            self.sign_in_state,
+            Some(SignInState::Starting | SignInState::Code(_) | SignInState::Working(_))
+        ) {
+            return None;
+        }
+        let t = self.theme;
+        let configured = self.microsoft_configured();
+        let mut form = div().flex().flex_col().items_start().gap(px(8.));
+        if configured {
+            form = form.child(
+                button(
+                    "microsoft-setup",
+                    "Microsoft sign-in setup",
+                    Kind::Ghost,
+                    &t,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if this.microsoft_setup_open {
+                        this.microsoft_setup_open = false;
+                    } else {
+                        this.init_microsoft_setup();
+                    }
+                    cx.notify();
+                })),
+            );
+            if !self.microsoft_setup_open {
+                return Some(form);
+            }
+        }
+        if account::client_id_override().is_some() {
+            return Some(form.child(text(theme::CAPTION).text_color(t.muted).child(tr(
+                "Remove the HORIZON_MSA_CLIENT_ID environment override and restart Horizon to use a saved client ID.",
+            ))));
+        }
+        let field = self
+            .field(
+                Field::MicrosoftClientId,
+                "Application (client) ID",
+                300.,
+                cx,
+            )
+            .w_full()
+            .max_w(px(380.));
+        Some(
+            form.child(text(theme::UI).text_color(t.ink).child(tr("Application (client) ID")))
+                .child(text(theme::CAPTION).text_color(t.muted).child(tr(
+                    "Enter the public client ID of a Microsoft Entra app approved for Minecraft: Java Edition.",
+                )))
+                .child(field)
+                .when_some(self.microsoft_setup_error.clone(), |form, error| {
+                    form.child(text(theme::CAPTION).text_color(t.danger).child(error))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(4.))
+                        .child(button("microsoft-save-id", "Save client ID", Kind::Primary, &t).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.save_microsoft_setup(false);
+                                cx.notify();
+                            }),
+                        ))
+                        .when(self.saved_microsoft_client_id.is_some(), |buttons| {
+                            buttons.child(button("microsoft-remove-id", "Remove saved ID", Kind::Ghost, &t).on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.save_microsoft_setup(true);
+                                    cx.notify();
+                                }),
+                            ))
+                        })
+                        .child(button("microsoft-app-review", "Minecraft app review", Kind::Ghost, &t).on_click(
+                            |_, _, cx| cx.open_url("https://aka.ms/mce-reviewappid"),
+                        )),
+                ),
+        )
     }
 }
