@@ -83,6 +83,25 @@ pub fn dir() -> PathBuf {
     crate::backend::data_dir().join("skins")
 }
 
+pub(crate) fn copy_look(dir: &Path, from: &str, to: &str, look: &Look) -> Result<Look, String> {
+    if !safe_local_name(from) || !safe_local_name(to) {
+        return Err("Choose a valid profile before saving a look.".into());
+    }
+    let (skin, cape) = files(dir, from);
+    let mut saved = look.clone();
+    for (path, kept, is_cape) in [
+        (skin, &mut saved.skin, false),
+        (cape, &mut saved.cape, true),
+    ] {
+        if *kept && path.is_file() {
+            keep(dir, to, &path, is_cape)?;
+        } else {
+            *kept = false;
+        }
+    }
+    Ok(saved)
+}
+
 fn decode(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
         .map(|i| i.to_rgba8())
@@ -214,8 +233,8 @@ pub fn keep(dir: &Path, name: &str, file: &Path, cape: bool) -> Result<(), Strin
 /// A skin and cape fetched from a public profile, held until the player asks to keep
 /// them. The launcher never gives a remote URL to the game: it validates and keeps local PNGs.
 pub struct RemoteLook {
-    skin: Option<(Vec<u8>, Model)>,
-    cape: Option<Vec<u8>>,
+    pub(crate) skin: Option<(Vec<u8>, Model)>,
+    pub(crate) cape: Option<Vec<u8>>,
 }
 
 impl RemoteLook {
@@ -554,11 +573,13 @@ pub fn keep_remote(
 // The generated name file can be edited by hand. Only use a name that can be a single filename
 // component on every launcher platform.
 fn safe_local_name(name: &str) -> bool {
-    !name.is_empty()
+    let player = !name.is_empty()
         && name.len() <= 16
         && name
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+    let id = name.strip_prefix("msa-offline-").unwrap_or(name);
+    player || (id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn keep_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {

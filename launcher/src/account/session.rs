@@ -125,6 +125,10 @@ pub(crate) fn lock(store: &dyn SecretStore) -> Result<Operation<'_>, String> {
     lock_within(store, None)
 }
 
+pub(super) fn try_lock(store: &dyn SecretStore) -> Result<Operation<'_>, String> {
+    lock_within(store, Some(Duration::ZERO))
+}
+
 /// [`lock`], giving up with [`BUSY`] after `within` when one is given.
 pub(super) fn lock_within(
     store: &dyn SecretStore,
@@ -184,7 +188,7 @@ pub(super) fn lock_within(
     })
 }
 
-fn read(store: &dyn SecretStore, uuid: &str) -> Result<Option<Secrets>, String> {
+pub(super) fn read(store: &dyn SecretStore, uuid: &str) -> Result<Option<Secrets>, String> {
     store
         .get(uuid)
         .map_err(|_| "Could not read the keychain. Unlock it and retry.".to_string())?

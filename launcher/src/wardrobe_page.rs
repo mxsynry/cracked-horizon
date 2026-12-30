@@ -128,6 +128,7 @@ fn local_account(name: &str) -> account::Account {
         name: name.to_owned(),
         skin: None,
         cape: None,
+        local: None,
     }
 }
 
@@ -561,7 +562,12 @@ impl Launcher {
         else {
             return;
         };
-        let current = local_skin(&account.name, &self.accounts.look(name))
+        let key = if account.is_local_microsoft() {
+            self.accounts.account_look_key(&account)
+        } else {
+            name
+        };
+        let current = local_skin(key, &self.accounts.look(key))
             .or_else(|| skin(&account, &self.game_resources()));
         if let Some(w) = self.wardrobe.as_mut().filter(|w| w.uuid == account.uuid) {
             w.skin = current;
@@ -577,8 +583,13 @@ impl Launcher {
             return;
         };
         let authenticated = self.wardrobe_can_sync();
+        let look_key = if account.is_local_microsoft() {
+            self.accounts.account_look_key(&account)
+        } else {
+            &account.name
+        };
         let own_skin = (!authenticated)
-            .then(|| local_skin(&account.name, &self.accounts.look(&account.name)))
+            .then(|| local_skin(look_key, &self.accounts.look(look_key)))
             .flatten();
         if self
             .wardrobe
@@ -1007,6 +1018,7 @@ impl Launcher {
             name: "Preview".into(),
             skin: None,
             cape: None,
+            local: None,
         };
         let mut saved = Saved {
             me: Some(Me {
@@ -1251,8 +1263,10 @@ impl Launcher {
         let mut page = page;
         if !self.wardrobe_can_sync() {
             if let Some(player) = self.wardrobe_account() {
+                let xbox = player.is_local_microsoft().then(|| player.uuid.clone());
                 let name = player.name;
-                let open = self.skin.as_ref().is_some_and(|p| p.name == name);
+                let key = xbox.as_deref().unwrap_or(&name);
+                let open = self.skin.as_ref().is_some_and(|p| p.key == key);
                 let toggle = button(
                     "wardrobe-looks",
                     if open {
@@ -1264,7 +1278,11 @@ impl Launcher {
                     &t,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.open_skin(name.clone());
+                    if let Some(uuid) = &xbox {
+                        this.open_account_appearance(uuid);
+                    } else {
+                        this.open_skin(name.clone());
+                    }
                     cx.notify();
                 }));
                 page = page.child(div().flex().child(toggle));
@@ -2017,6 +2035,7 @@ mod tests {
             name: "OfflineAlex".into(),
             skin: None,
             cape: None,
+            local: None,
         };
         let saved = Saved {
             me: Some(local_outfit(&account, None, true)),

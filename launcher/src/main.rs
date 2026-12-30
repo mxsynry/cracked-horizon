@@ -1027,6 +1027,7 @@ mod tests {
             name: "TestAccount".into(),
             skin: None,
             cape: None,
+            local: None,
         }));
         assert!(sign_in_change(&mut shown, SignInState::Starting).is_some());
         assert!(sign_in_change(&mut shown, SignInState::Starting).is_none());

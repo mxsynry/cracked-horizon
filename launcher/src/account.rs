@@ -10,6 +10,7 @@
 //! The game binary itself, its harnesses and the servers don't go through the launcher's gate.
 //!
 //! The Microsoft public client can be set in Accounts or supplied through `HORIZON_MSA_CLIENT_ID`.
+pub mod profile_edit;
 pub mod session;
 
 use serde_json::{json, Value};
@@ -117,6 +118,7 @@ pub struct Endpoints {
     pub microsoft: String,
     pub xbox_user: String,
     pub xsts: String,
+    pub xbox_profile: String,
     /// api.minecraftservices.com.
     pub minecraft: String,
 }
@@ -133,6 +135,7 @@ impl Endpoints {
             microsoft,
             xbox_user: "https://user.auth.xboxlive.com/user/authenticate".into(),
             xsts: "https://xsts.auth.xboxlive.com/xsts/authorize".into(),
+            xbox_profile: "https://profile.xboxlive.com".into(),
             minecraft: "https://api.minecraftservices.com".into(),
         }
     }
@@ -291,6 +294,7 @@ fn send_logging_to(
         None => request.call(),
         Some(Body::Form(fields)) => request.send_form(&fields),
         Some(Body::Json(value)) => request.set("Accept", "application/json").send_json(value),
+        Some(Body::Bytes(bytes)) => request.send_bytes(bytes),
     };
     let response = match result {
         Ok(r) => r,
@@ -476,6 +480,7 @@ fn reason(
 enum Body<'a> {
     Form(Vec<(&'a str, &'a str)>),
     Json(Value),
+    Bytes(&'a [u8]),
 }
 
 fn str_field(v: &Value, key: &str) -> Option<String> {
@@ -702,6 +707,14 @@ struct Minecraft {
     xuid: Option<String>,
     xbox_user_hash: String,
     gamertag: Option<String>,
+    xbox_user_token: String,
+}
+
+struct XboxTicket {
+    token: String,
+    user_hash: String,
+    xuid: Option<String>,
+    gamertag: Option<String>,
 }
 
 fn minecraft_login(
@@ -728,12 +741,34 @@ fn minecraft_login(
         .ok_or("Xbox Live refused the sign-in.")?;
     let gamertag = xbl
         .pointer("/DisplayClaims/xui/0")
-        .and_then(|claims| str_field(claims, "gtg"));
+        .and_then(|claims| str_field(claims, "gtg"))
+        .and_then(clean_gamertag);
+    let ticket = xbox_ticket(ep, &xbl_token, "rp://api.minecraftservices.com/")?;
+    progress(session::Phase::Minecraft);
+    let token = minecraft_token(ep, &ticket.authorization())?;
+    Ok(Minecraft {
+        expires_at: token
+            .as_ref()
+            .map(|(_, expires_in)| now().saturating_add((*expires_in).min(7 * 86_400)))
+            .unwrap_or(0),
+        token: token.map(|(token, _)| token),
+        xuid: ticket.xuid,
+        xbox_user_hash: ticket.user_hash,
+        gamertag: gamertag.or(ticket.gamertag),
+        xbox_user_token: xbl_token,
+    })
+}
+
+fn xbox_ticket(
+    ep: &Endpoints,
+    user_token: &str,
+    relying_party: &str,
+) -> Result<XboxTicket, String> {
     let (status, xsts) = send(
         request_to("POST", &ep.xsts),
         Some(Body::Json(json!({
-            "Properties": { "SandboxId": "RETAIL", "UserTokens": [xbl_token] },
-            "RelyingParty": "rp://api.minecraftservices.com/",
+            "Properties": { "SandboxId": "RETAIL", "UserTokens": [user_token] },
+            "RelyingParty": relying_party,
             "TokenType": "JWT",
         }))),
         "Xbox Live",
@@ -742,25 +777,70 @@ fn minecraft_login(
         return Err(xsts_error(code));
     }
     let claims = xsts.pointer("/DisplayClaims/xui/0");
-    let (Some(xsts_token), Some(uhs)) = (
+    let (Some(token), Some(user_hash)) = (
         str_field(&xsts, "Token").filter(|_| status == 200),
         claims.and_then(|c| str_field(c, "uhs")),
     ) else {
         return Err("Xbox Live refused the sign-in.".into());
     };
-    let xuid = claims.and_then(|c| str_field(c, "xid"));
-    progress(session::Phase::Minecraft);
-    let token = minecraft_token(ep, &format!("XBL3.0 x={uhs};{xsts_token}"))?;
-    Ok(Minecraft {
-        expires_at: token
-            .as_ref()
-            .map(|(_, expires_in)| now().saturating_add((*expires_in).min(7 * 86_400)))
-            .unwrap_or(0),
-        token: token.map(|(token, _)| token),
-        xuid,
-        xbox_user_hash: uhs,
-        gamertag,
+    Ok(XboxTicket {
+        token,
+        user_hash,
+        xuid: claims.and_then(|c| str_field(c, "xid")),
+        gamertag: claims
+            .and_then(|c| str_field(c, "gtg"))
+            .and_then(clean_gamertag),
     })
+}
+
+impl XboxTicket {
+    fn authorization(&self) -> String {
+        format!("XBL3.0 x={};{}", self.user_hash, self.token)
+    }
+}
+
+fn clean_gamertag(tag: String) -> Option<String> {
+    let tag = tag.trim();
+    (!tag.is_empty() && tag.len() <= 64 && !tag.chars().any(char::is_control))
+        .then(|| tag.to_owned())
+}
+
+fn xbox_gamertag(ep: &Endpoints, mc: &Minecraft) -> Option<String> {
+    let ticket = xbox_ticket(ep, &mc.xbox_user_token, "http://xboxlive.com").ok()?;
+    if let Some(tag) = ticket.gamertag.clone() {
+        return Some(tag);
+    }
+    let user = ticket
+        .xuid
+        .as_deref()
+        .or(mc.xuid.as_deref())
+        .filter(|id| {
+            !id.is_empty() && id.len() <= 20 && id.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        .map_or_else(|| "me".to_owned(), |id| format!("xuid({id})"));
+    let (status, body) = send(
+        request_to(
+            "GET",
+            &format!(
+                "{}/users/{user}/profile/settings?settings=Gamertag",
+                ep.xbox_profile,
+            ),
+        )
+        .set("Authorization", &ticket.authorization())
+        .set("x-xbl-contract-version", "3"),
+        None,
+        "Xbox Live",
+    )
+    .ok()?;
+    if status != 200 {
+        return None;
+    }
+    let settings = body.pointer("/profileUsers/0/settings")?.as_array()?;
+    settings
+        .iter()
+        .find(|setting| setting["id"] == "Gamertag")
+        .and_then(|setting| str_field(setting, "value"))
+        .and_then(clean_gamertag)
 }
 
 /// The Minecraft access token and its lifetime from the XSTS one (`XBL3.0 x=<uhs>;<token>`).
@@ -864,6 +944,16 @@ pub struct Account {
     pub skin: Option<(String, String)>,
     #[serde(default)]
     pub cape: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<LocalMicrosoft>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LocalMicrosoft {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gamertag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name_override: Option<String>,
 }
 
 impl Account {
@@ -871,23 +961,50 @@ impl Account {
     pub fn is_local_microsoft(&self) -> bool {
         self.uuid.starts_with("msa-offline-")
     }
+
+    pub fn gamertag(&self) -> Option<&str> {
+        self.local.as_ref()?.gamertag.as_deref()
+    }
+
+    pub fn display_name(&self) -> &str {
+        self.local
+            .as_ref()
+            .filter(|local| local.name_override.is_none())
+            .and_then(|local| local.gamertag.as_deref())
+            .unwrap_or(&self.name)
+    }
 }
 
 fn local_microsoft_account(mc: &Minecraft) -> Account {
     let uuid = local_microsoft_id(&mc.xbox_user_hash);
-    let id = uuid.strip_prefix("msa-offline-").unwrap();
-    let name = mc
-        .gamertag
-        .as_deref()
-        .filter(|name| valid_offline_name(name))
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("MSA{}", &id[..10]));
     Account {
+        name: local_microsoft_name(&uuid, mc.gamertag.as_deref()),
         uuid,
-        name,
         skin: None,
         cape: None,
+        local: Some(LocalMicrosoft {
+            gamertag: mc.gamertag.clone(),
+            name_override: None,
+        }),
     }
+}
+
+fn local_microsoft_name(uuid: &str, gamertag: Option<&str>) -> String {
+    let compatible: String = gamertag
+        .unwrap_or_default()
+        .chars()
+        .map(|character| if character == ' ' { '_' } else { character })
+        .filter(|character| character.is_ascii_alphanumeric() || *character == '_')
+        .take(16)
+        .collect();
+    if valid_offline_name(&compatible) {
+        return compatible;
+    }
+    let id = uuid
+        .strip_prefix("msa-offline-")
+        .and_then(|id| id.get(..10))
+        .unwrap_or_default();
+    format!("MSA{id}")
 }
 
 fn local_microsoft_id(identity: &str) -> String {
@@ -901,7 +1018,7 @@ fn local_microsoft_id(identity: &str) -> String {
 }
 
 /// The profile; none when the account has none (it doesn't own the game, or never made one).
-fn profile(ep: &Endpoints, token: &str) -> Result<Option<Account>, ServiceError> {
+fn profile_value(ep: &Endpoints, token: &str) -> Result<Option<Value>, ServiceError> {
     let (status, v) = send(
         bearer(
             request_to("GET", &format!("{}/minecraft/profile", ep.minecraft)),
@@ -916,7 +1033,23 @@ fn profile(ep: &Endpoints, token: &str) -> Result<Option<Account>, ServiceError>
     if status == 404 {
         return Ok(None);
     }
-    let (Some(uuid), Some(name)) = (str_field(&v, "id"), str_field(&v, "name")) else {
+    if status != 200 {
+        return Err(ServiceError::Other(
+            "Could not read the Minecraft profile.".into(),
+        ));
+    }
+    Ok(Some(v))
+}
+
+fn profile(ep: &Endpoints, token: &str) -> Result<Option<Account>, ServiceError> {
+    profile_value(ep, token)?
+        .as_ref()
+        .map(decode_profile)
+        .transpose()
+}
+
+fn decode_profile(v: &Value) -> Result<Account, ServiceError> {
+    let (Some(uuid), Some(name)) = (str_field(v, "id"), str_field(v, "name")) else {
         return Err(ServiceError::Other(
             "Could not read the Minecraft profile.".into(),
         ));
@@ -930,7 +1063,7 @@ fn profile(ep: &Endpoints, token: &str) -> Result<Option<Account>, ServiceError>
             })
             .cloned()
     };
-    Ok(Some(Account {
+    Ok(Account {
         uuid: uuid.replace('-', "").to_lowercase(),
         name,
         skin: active("skins").and_then(|s| {
@@ -942,7 +1075,8 @@ fn profile(ep: &Endpoints, token: &str) -> Result<Option<Account>, ServiceError>
             ))
         }),
         cape: active("capes").and_then(|c| str_field(&c, "url")),
-    }))
+        local: None,
+    })
 }
 
 /// What the keychain keeps for one account.
@@ -982,11 +1116,14 @@ pub fn finish_sign_in_with_progress(
     ms: MsTokens,
     progress: &dyn Fn(session::Phase),
 ) -> Result<(Account, Secrets), String> {
-    let mc = minecraft_login(ep, &ms.access, progress)?;
+    let mut mc = minecraft_login(ep, &ms.access, progress)?;
     let (profile, _) =
         check_ownership_and_profile(ep, mc.token.as_deref().unwrap_or_default(), progress)
             .map_err(|error| error.into_message("Could not verify the Minecraft profile."))?;
     let owns = profile.is_some();
+    if !owns && mc.gamertag.is_none() {
+        mc.gamertag = xbox_gamertag(ep, &mc);
+    }
     let account = profile.unwrap_or_else(|| local_microsoft_account(&mc));
     let mut secrets = Secrets::new(ms.refresh, mc);
     secrets.owns = owns;
@@ -2221,7 +2358,7 @@ pub struct Accounts {
     /// (`horizon-player.txt`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offline_selected: Option<String>,
-    /// Each offline name's skin and cape (`skins`), by the name in lowercase.
+    /// Local skin and cape choices, by lowercase offline name or signed-in account UUID.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub looks: std::collections::BTreeMap<String, crate::skins::Look>,
 }
@@ -2358,12 +2495,19 @@ impl Accounts {
         let uuid = self.selected.as_ref()?;
         self.accounts.iter().find(|a| &a.uuid == uuid)
     }
-    /// Find an account by name (any case) or UUID (with or without dashes).
+    /// Find a signed-in account by UUID, game name or Xbox gamertag.
     pub fn find(&self, who: &str) -> Option<&Account> {
         let undashed = who.replace('-', "").to_lowercase();
         self.accounts
             .iter()
-            .find(|a| a.name.eq_ignore_ascii_case(who) || a.uuid == who || a.uuid == undashed)
+            .find(|a| a.uuid == who || a.uuid == undashed)
+            .or_else(|| {
+                self.accounts.iter().find(|a| {
+                    a.name.eq_ignore_ascii_case(who)
+                        || a.gamertag()
+                            .is_some_and(|tag| tag.eq_ignore_ascii_case(who))
+                })
+            })
     }
     /// Keep a new or renewed account, its secrets in the store, and select it.
     pub fn add(
@@ -2379,9 +2523,33 @@ impl Accounts {
     fn keep_sign_in(
         &mut self,
         store: &dyn SecretStore,
-        account: Account,
+        mut account: Account,
         secrets: &Secrets,
     ) -> Result<(), String> {
+        if account.is_local_microsoft() {
+            if let Some(old) = self
+                .accounts
+                .iter()
+                .find(|old| old.uuid == account.uuid)
+                .cloned()
+            {
+                let incoming = account.local.get_or_insert_with(LocalMicrosoft::default);
+                if let Some(local) = old.local {
+                    incoming.name_override = local.name_override;
+                    incoming.gamertag = incoming.gamertag.take().or(local.gamertag);
+                }
+                account.name = incoming.name_override.clone().unwrap_or_else(|| {
+                    if incoming.gamertag.is_some() {
+                        local_microsoft_name(&account.uuid, incoming.gamertag.as_deref())
+                    } else {
+                        old.name.clone()
+                    }
+                });
+                if account.name != old.name {
+                    self.stabilize_appearance(&crate::skins::dir(), &account.uuid)?;
+                }
+            }
+        }
         store.set(
             &account.uuid,
             &serde_json::to_string(secrets).map_err(|e| e.to_string())?,
@@ -2508,46 +2676,161 @@ impl Accounts {
             .unwrap_or_default()
     }
 
+    /// Older Xbox profiles stored their appearance under the original game name.
+    pub fn account_look_key<'a>(&self, account: &'a Account) -> &'a str {
+        if account.is_local_microsoft() && !self.looks.contains_key(&account.uuid) {
+            &account.name
+        } else {
+            &account.uuid
+        }
+    }
+
+    pub fn resolved_look_key<'a>(&'a self, key: &'a str) -> &'a str {
+        self.accounts
+            .iter()
+            .find(|account| account.uuid == key)
+            .map_or(key, |account| self.account_look_key(account))
+    }
+
+    pub fn can_edit_look(&self, key: &str) -> bool {
+        self.accounts.iter().any(|account| account.uuid == key)
+            || self
+                .offline
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(key))
+            || self
+                .generated_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(key))
+    }
+
+    /// A local appearance change may run while a signed-in account is being refreshed.
+    /// Acquire the same lock without waiting on the UI thread.
+    pub fn edit_look(
+        key: &str,
+        change: impl FnOnce(&Path, crate::skins::Look) -> Result<crate::skins::Look, String>,
+    ) -> Result<Self, String> {
+        let _operation = session::try_lock(store())?;
+        let mut accounts = Self::load();
+        if !accounts.can_edit_look(key) {
+            return Err("That player profile is no longer here.".into());
+        }
+        let dir = crate::skins::dir();
+        if accounts.accounts.iter().any(|account| account.uuid == key) {
+            accounts.stabilize_appearance(&dir, key)?;
+        }
+        let look = change(&dir, accounts.look(key))?;
+        accounts.looks.insert(key.to_ascii_lowercase(), look);
+        accounts.save()?;
+        Ok(accounts)
+    }
+
+    pub fn stabilize_appearance(&mut self, skins_dir: &Path, uuid: &str) -> Result<bool, String> {
+        let account = self
+            .accounts
+            .iter()
+            .find(|account| account.uuid == uuid)
+            .ok_or("That account is no longer signed in.")?;
+        let key = self.account_look_key(account);
+        if key == uuid {
+            return Ok(false);
+        }
+        let look = crate::skins::copy_look(skins_dir, key, uuid, &self.look(key))?;
+        self.looks.insert(uuid.to_owned(), look);
+        Ok(true)
+    }
+
+    pub fn set_local_microsoft_name(
+        &mut self,
+        skins_dir: &Path,
+        uuid: &str,
+        name: &str,
+    ) -> Result<(), String> {
+        let name = name.trim();
+        if !name.is_empty() && !valid_offline_name(name) {
+            return Err("Use 3–16 letters, digits or underscores for a local player name.".into());
+        }
+        if !self
+            .accounts
+            .iter()
+            .any(|account| account.uuid == uuid && account.is_local_microsoft())
+        {
+            return Err("Choose a Microsoft account that plays locally.".into());
+        }
+        self.stabilize_appearance(skins_dir, uuid)?;
+        let account = self
+            .accounts
+            .iter_mut()
+            .find(|account| account.uuid == uuid)
+            .expect("the selected account is still present");
+        let local = account.local.get_or_insert_with(LocalMicrosoft::default);
+        local.name_override = (!name.is_empty()).then(|| name.to_owned());
+        account.name = local
+            .name_override
+            .clone()
+            .unwrap_or_else(|| local_microsoft_name(uuid, local.gamertag.as_deref()));
+        Ok(())
+    }
+
     /// The game's variables for the offline name that plays: its skin and cape.
     pub fn look_env(&self) -> Vec<(&'static str, String)> {
-        let name = match self.player() {
-            Player::Offline(name) => name,
+        let (name, key) = match self.player() {
+            Player::Offline(name) => (name.clone(), name),
             Player::Microsoft(_) => {
                 let Some(account) = self.selected() else {
                     return Vec::new();
                 };
                 if !account.is_local_microsoft() {
+                    let mut appearance = crate::skins::env(
+                        &crate::skins::dir(),
+                        &account.uuid,
+                        &self.look(&account.uuid),
+                    );
+                    if appearance
+                        .iter()
+                        .any(|(key, _)| *key == crate::skins::SKIN_ENV)
+                    {
+                        return appearance;
+                    }
                     // The game's normal session skin wins. Use the launcher's cached public PNG
                     // if the game cannot reach the session server or this account plays offline.
-                    return account
-                        .skin
-                        .as_ref()
-                        .and_then(|(url, model)| {
-                            let path = crate::heads::cached_skin_file(
-                                url,
-                                &crate::backend::data_dir().join("profile-heads"),
-                            );
-                            path.is_file().then(|| {
-                                vec![
-                                    (crate::skins::SKIN_ENV, path.to_string_lossy().into_owned()),
-                                    (crate::skins::MODEL_ENV, model.clone()),
-                                ]
+                    appearance.extend(
+                        account
+                            .skin
+                            .as_ref()
+                            .and_then(|(url, model)| {
+                                let path = crate::heads::cached_skin_file(
+                                    url,
+                                    &crate::backend::data_dir().join("profile-heads"),
+                                );
+                                path.is_file().then(|| {
+                                    vec![
+                                        (
+                                            crate::skins::SKIN_ENV,
+                                            path.to_string_lossy().into_owned(),
+                                        ),
+                                        (crate::skins::MODEL_ENV, model.clone()),
+                                    ]
+                                })
                             })
-                        })
-                        .unwrap_or_default();
+                            .unwrap_or_default(),
+                    );
+                    return appearance;
                 }
-                account.name.clone()
+                (
+                    account.name.clone(),
+                    self.account_look_key(account).to_owned(),
+                )
             }
             Player::GameName if self.game_name_removed => return Vec::new(),
             Player::GameName => match game_offline_name() {
-                Ok(name) => name,
+                Ok(name) => (name.clone(), name),
                 Err(error) => {
                     eprintln!("Horizon: could not prepare the offline player name: {error}");
                     return Vec::new();
                 }
             },
         };
-        let mut env = crate::skins::env(&crate::skins::dir(), &name, &self.look(&name));
+        let mut env = crate::skins::env(&crate::skins::dir(), &key, &self.look(&key));
         let friends = crate::local_friends::file();
         if friends.is_file() {
             env.push((
@@ -2936,6 +3219,14 @@ fn accept_sign_in(
     let selected = accounts.selected.clone();
     let new_uuid = account.uuid.clone();
     progress(session::Phase::Saving);
+    if let Some(old) = upgraded_from {
+        let key = accounts.account_look_key(old);
+        let look = accounts.look(key);
+        if (look.skin || look.cape) && !accounts.looks.contains_key(&new_uuid) {
+            let saved = crate::skins::copy_look(&crate::skins::dir(), key, &new_uuid, &look)?;
+            accounts.looks.insert(new_uuid.clone(), saved);
+        }
+    }
     accounts.keep_sign_in(store, account, secrets)?;
     if let Some(old) = upgraded_from {
         accounts.accounts.retain(|a| a.uuid != old.uuid);

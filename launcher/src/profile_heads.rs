@@ -71,18 +71,44 @@ impl Heads {
         self.0.retain(|uuid, _| {
             accounts.accounts.iter().any(|a| &a.uuid == uuid) || keys.contains(uuid)
         });
-        for (name, key) in offline.iter().zip(keys) {
-            let revision = self.1.get(&name.to_ascii_lowercase()).copied().unwrap_or(0);
-            let file = accounts
-                .look(name)
-                .skin
-                .then(|| horizon_launcher::skins::files(&horizon_launcher::skins::dir(), name).0);
+        let local = offline
+            .iter()
+            .zip(keys)
+            .map(|(name, key)| (name.as_str(), name.as_str(), key))
+            .chain(
+                accounts
+                    .accounts
+                    .iter()
+                    .filter(|account| account.is_local_microsoft())
+                    .map(|account| {
+                        (
+                            account.name.as_str(),
+                            accounts.account_look_key(account),
+                            account.uuid.clone(),
+                        )
+                    }),
+            );
+        for (name, appearance, key) in local {
+            let default = offline_key(name);
+            let revision = self
+                .1
+                .get(&appearance.to_ascii_lowercase())
+                .copied()
+                .unwrap_or(0);
+            let file = accounts.look(appearance).skin.then(|| {
+                horizon_launcher::skins::files(&horizon_launcher::skins::dir(), appearance).0
+            });
             let url = file
                 .as_ref()
                 .and_then(|file| std::fs::metadata(file).ok())
                 .and_then(|m| m.modified().ok())
-                .map(|time| format!("skin:{revision}:{time:?}"))
-                .or_else(|| Some(format!("default:{revision}:{}", resources.display())));
+                .map(|time| format!("skin:{appearance}:{revision}:{time:?}"))
+                .or_else(|| {
+                    Some(format!(
+                        "default:{default}:{revision}:{}",
+                        resources.display()
+                    ))
+                });
             if self
                 .0
                 .get(&key)
@@ -105,7 +131,7 @@ impl Heads {
                 let face = file
                     .and_then(|file| std::fs::read(file).ok())
                     .and_then(|png| horizon_launcher::heads::profile_pixels(&png))
-                    .or_else(|| horizon_launcher::heads::default_face(&resources, &key));
+                    .or_else(|| horizon_launcher::heads::default_face(&resources, &default));
                 let _ = tx.send(Msg::AccountHead(key, url, face, false));
             });
         }

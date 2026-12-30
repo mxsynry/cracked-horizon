@@ -315,6 +315,7 @@ mod tests {
                 "classic".into(),
             )),
             cape: None,
+            local: None,
         };
         let calls = std::cell::Cell::new(0);
         let fetch = |_: &str| {
@@ -383,6 +384,7 @@ mod tests {
             uuid: uuid.into(),
             skin: None,
             cape: None,
+            local: None,
         };
         // No default skins in `resources`: the face can only be the session's skin.
         let none = dir.join("no-resources");
@@ -433,6 +435,7 @@ mod tests {
                 "classic".into(),
             )),
             cape: None,
+            local: None,
         };
         let fetch = |url: &str| {
             assert_eq!(url, "https://textures.minecraft.net/texture/abc123");
@@ -471,6 +474,7 @@ mod tests {
                 "classic".into(),
             )),
             cape: None,
+            local: None,
         };
         let head = profile_face_with(&account, &dir.join("cache"), &dir, &|_| None).unwrap();
         assert_eq!(head[0], [3, 5, 7, 255]);

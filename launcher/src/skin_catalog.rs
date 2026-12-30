@@ -36,9 +36,9 @@ impl Launcher {
             if (is_cape && cape) || (!is_cape && skin) {
                 catalog::remember(
                     &skins::dir(),
-                    &panel.name,
+                    &panel.key,
                     label,
-                    &self.accounts.look(&panel.name),
+                    &self.accounts.look(&panel.key),
                     is_cape,
                 )
                 .map_err(|e| {
@@ -55,16 +55,12 @@ impl Launcher {
     }
 
     fn wear_entry(&mut self, entry: &Entry) {
-        let Some(name) = self.skin.as_ref().map(|p| p.name.clone()) else {
+        let Some(key) = self.skin.as_ref().map(|p| p.key.clone()) else {
             return;
         };
-        let accounts = Accounts::load();
-        if !can_edit_look(&accounts, &name) {
-            return;
-        }
-        let result = entry
-            .equip(&skins::dir(), &name, &accounts.look(&name))
-            .and_then(|look| self.save_look(|l| *l = look))
+        let name = self.appearance_name(&key);
+        let result = self
+            .edit_look(|dir, key, look| entry.equip(dir, key, &look))
             .map(|()| {
                 trf(
                     "Equipped {item} for {name}.",

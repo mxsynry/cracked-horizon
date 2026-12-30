@@ -676,15 +676,21 @@ impl Launcher {
                     ),
                 );
             }
-            if a.is_local_microsoft() && plays {
-                let name = a.name.clone();
+            {
+                let appearance_uuid = uuid.clone();
                 actions = actions.child(
-                    button(format!("microsoft-skin-{i}"), "Skin…", Kind::Ghost, &t).on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.open_skin(name.clone());
+                    button(
+                        format!("microsoft-skin-{i}"),
+                        "Appearance…",
+                        Kind::Ghost,
+                        &t,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.open_account_appearance(&appearance_uuid);
                             cx.notify();
-                        }),
-                    ),
+                        },
+                    )),
                 );
             }
             let sign_in_progress = self
@@ -701,8 +707,8 @@ impl Launcher {
                 .or_else(|| self.auth_progress.get(&uuid).map(|phase| phase.label()));
             let busy = self.auth_busy.contains_key(&uuid) || sign_in_progress.is_some();
             let status = self.auth_status.get(&uuid);
-            let needs_sign_in =
-                status.is_some_and(|s| s.state == account::session::State::SignInRequired);
+            let needs_sign_in = a.is_local_microsoft()
+                || status.is_some_and(|s| s.state == account::session::State::SignInRequired);
             let refresh_id = uuid.clone();
             let refresh = button(
                 format!("refresh-{i}"),
@@ -763,10 +769,12 @@ impl Launcher {
                     self.scale,
                     &t,
                 )),
-                a.name.clone(),
+                a.display_name().to_owned(),
                 Some(
                     div()
-                        .child(tr(if plays {
+                        .child(tr(if a.is_local_microsoft() {
+                            "Xbox profile · offline play"
+                        } else if plays {
                             "Microsoft account · plays"
                         } else {
                             "Microsoft account"
@@ -838,7 +846,7 @@ impl Launcher {
             }
             Some(SignInState::Done(Err(e))) => div().text_color(t.danger).child(e.clone()),
             None if self.accounts.accounts.is_empty() => div().child(tr(
-                "Microsoft sign-in is optional for offline play. An account that owns Minecraft: Java Edition can also join authenticated online servers with its name and skin.",
+                "Sign in to use an Xbox profile for local play. With Minecraft: Java Edition, you can also use your Minecraft profile on authenticated servers.",
             )),
             None => div().child(tr("Add another account.")),
         };

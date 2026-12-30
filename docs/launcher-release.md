@@ -1,4 +1,4 @@
-## Horizon Offline 0.7.4
+## Horizon Offline 0.7.5
 
 - Set up Microsoft sign-in on desktop under **Settings → Accounts** with an approved Application
   (client) ID. Desktop and native iOS builds can also receive the ID from **launcher compile**.
@@ -14,6 +14,8 @@
 
 ### Desktop and hosting
 
+- Sign in with an Xbox profile for local play. Horizon displays your gamertag and keeps your skin and cape choices with the account. Import PNGs, use public skin services, or exchange a `.horizonlook` file.
+- Open **Settings → Accounts → Appearance** to upload and reset your Minecraft skin and to browse, equip or hide capes from your Minecraft.net collection. **Change name · Experimental** supports local player names and Minecraft profile renames.
 - Desktop packages now include the game built with the launcher. Select the newest compatible standard installation in **Versions** to use it. Older pins, imports and native mod builds keep their own programs.
 - The game refreshes equipped local cosmetics while you play. Single-player cosmetics are on by default for new settings. The game respects an existing choice to hide them.
 - Offline profiles can negotiate encryption with servers that accept guests. The server still decides who can join.

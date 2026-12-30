@@ -2,8 +2,8 @@
 
 Horizon signs players in with their Microsoft account in the launcher and joins online-mode
 (authenticated) servers like vanilla 26.3 does. Microsoft accounts must own Minecraft: Java Edition
-to play with a session. Offline names work for single-player, LAN and offline-mode servers without
-a Microsoft account. The launcher can download pinned game files without signing in.
+to play with a session. A signed-in Xbox profile and an offline name can play single-player, LAN
+and servers that accept offline players. The launcher can download pinned game files without signing in.
 
 ## Set up Microsoft sign-in
 
@@ -11,6 +11,23 @@ On desktop, open **Settings → Accounts** and enter your approved **Application
 Choose **Save client ID**, then **Sign in with Microsoft**. If the launcher already has a client
 ID, expand **Microsoft sign-in setup** to change it. **Remove saved ID** falls back to the ID
 embedded in the build, if present. Offline profiles are available throughout setup.
+
+## Edit your appearance and name on desktop
+
+Choose **Appearance** on an account row. An Xbox profile without a Minecraft profile uses your
+gamertag for display and a Minecraft-compatible player name in game. Imported looks are saved to
+the account. You can use local skin and cape PNGs, the built-in catalog, or public profiles from
+Minecraft, Ely.by, Laby.net and TLauncher. **Export look** writes a `.horizonlook` file with the
+name, model and artwork. **Import look** equips its skin and cape on the profile you are editing.
+
+With a Minecraft: Java Edition profile, the **Minecraft.net profile** controls upload or reset your
+skin and equip or hide capes from your account's collection. Custom capes are available as local
+looks. Minecraft.net cape changes use the capes granted to your account.
+
+**Change name · Experimental** can rename your local Xbox player or request a Minecraft.net
+profile rename. Worlds and servers can treat a new local name as a different player. Minecraft.net
+sets a cooldown for official name changes. To change your Xbox gamertag, open **Change gamertag
+on Xbox** and sign in again in Horizon afterward.
 
 ### Register a public client for your distribution
 

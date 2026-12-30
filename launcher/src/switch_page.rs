@@ -7,15 +7,7 @@ use horizon_launcher::account::Player;
 impl Launcher {
     pub(super) fn player_head_key(&self, who: &Player, name: &str) -> String {
         match who {
-            Player::Microsoft(uuid)
-                if self
-                    .accounts
-                    .accounts
-                    .iter()
-                    .any(|account| account.uuid == *uuid && !account.is_local_microsoft()) =>
-            {
-                uuid.clone()
-            }
+            Player::Microsoft(uuid) => uuid.clone(),
             _ => crate::profile_heads::offline_key(name),
         }
     }
@@ -36,7 +28,7 @@ impl Launcher {
                             )
                         });
                 (
-                    account.map_or_else(String::new, |a| a.name.clone()),
+                    account.map_or_else(String::new, |a| a.display_name().to_owned()),
                     if offline {
                         tr("Microsoft · offline")
                     } else {
@@ -78,9 +70,9 @@ impl Launcher {
             .map(|a| {
                 (
                     Player::Microsoft(a.uuid.clone()),
-                    a.name.clone(),
+                    a.display_name().to_owned(),
                     if a.is_local_microsoft() {
-                        tr("Microsoft · offline")
+                        tr("Xbox profile · offline play")
                     } else {
                         tr("Microsoft")
                     },

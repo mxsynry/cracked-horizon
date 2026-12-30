@@ -685,13 +685,6 @@ impl Launcher {
         let resources = self.game_resources();
         let mut offline = self.accounts.offline.clone();
         offline.extend(self.offline_name.iter().cloned());
-        offline.extend(
-            self.accounts
-                .accounts
-                .iter()
-                .filter(|account| account.is_local_microsoft())
-                .map(|account| account.name.clone()),
-        );
         offline.sort_unstable();
         offline.dedup();
         self.profile_heads

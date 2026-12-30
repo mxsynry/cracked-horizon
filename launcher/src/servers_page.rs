@@ -60,6 +60,7 @@ pub(super) enum Field {
     OfflineName,
     MicrosoftClientId,
     SkinUsername,
+    AccountPlayerName,
     FriendName,
     FriendAddress,
     Motd,
@@ -1347,6 +1348,7 @@ impl Launcher {
             | Field::ConsoleSearch
             | Field::WardrobeSearch
             | Field::SkinUsername
+            | Field::AccountPlayerName
             | Field::JavaArgs
             | Field::JavaHome
             | Field::JavaAuthServer
@@ -3603,6 +3605,7 @@ mod tests {
             name: "Owner".into(),
             skin: None,
             cape: None,
+            local: None,
         });
         accounts.selected = Some(uuid.clone());
         assert!(!check_accounts_for(&accounts, &statuses));

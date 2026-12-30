@@ -47,7 +47,9 @@ impl Launcher {
                     .and_then(|account| self.auth_status.get(&account.uuid))
                     .is_some_and(|status| status.state == account::session::State::Ready);
                 (
-                    account.map(|a| a.name.clone()).unwrap_or_default(),
+                    account
+                        .map(|a| a.display_name().to_owned())
+                        .unwrap_or_default(),
                     if online {
                         (Tone::Live, tr("Microsoft account · online servers too"))
                     } else {
@@ -327,8 +329,8 @@ impl Launcher {
         let note: AnyElement = if first && configured && self.sign_in_state.is_none() {
             div()
                 .child(tr(
-                    "Microsoft sign-in is optional for offline play. An account that owns \
-                     Minecraft: Java Edition can join authenticated online servers with its name and skin.",
+                    "Sign in to use an Xbox profile for local play. With Minecraft: Java Edition, \
+                     you can also use your Minecraft profile on authenticated servers.",
                 ))
                 .into_any_element()
         } else {

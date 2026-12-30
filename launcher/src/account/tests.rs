@@ -18,8 +18,12 @@ struct Mock {
     busy: usize,
     xerr: Option<u64>,
     no_xuid: bool,
+    xbox_profile_gamertag: Option<String>,
     owns_game: bool,
     no_profile: bool,
+    profile_name: Option<String>,
+    equipped_cape: Option<String>,
+    uploaded_skin: bool,
     /// What `launcher/login` answers instead of a token (an older service, an outage).
     launcher_login_refused: Option<u16>,
     minecraft_login_refused: Option<u16>,
@@ -92,14 +96,25 @@ fn route(mock: &mut Mock, method: &str, path: &str, auth: &str, body: &str) -> (
                 .unwrap()
                 .starts_with("d=ms-access-"));
             assert_eq!(v["RelyingParty"], "http://auth.xboxlive.com");
+            let claims = if mock.xbox_profile_gamertag.is_some() {
+                json!({"uhs": "uhs-1"})
+            } else {
+                json!({"uhs": "uhs-1", "gtg": "OfflineUser"})
+            };
             reply(
                 200,
-                json!({"Token": "xbl-token", "DisplayClaims": {"xui": [{"uhs": "uhs-1", "gtg": "OfflineUser"}]}}),
+                json!({"Token": "xbl-token", "DisplayClaims": {"xui": [claims]}}),
             )
         }
         ("POST", "/xsts") => {
             let v: Value = serde_json::from_str(body).unwrap();
             assert_eq!(v["Properties"]["UserTokens"][0], "xbl-token");
+            if v["RelyingParty"] == "http://xboxlive.com" {
+                return reply(
+                    200,
+                    json!({"Token": "profile-ticket", "DisplayClaims": {"xui": [{"uhs": "profile-hash"}]}}),
+                );
+            }
             assert_eq!(v["RelyingParty"], "rp://api.minecraftservices.com/");
             match mock.xerr {
                 Some(code) => reply(401, json!({"Identity": "0", "XErr": code, "Message": ""})),
@@ -115,6 +130,16 @@ fn route(mock: &mut Mock, method: &str, path: &str, auth: &str, body: &str) -> (
                     )
                 }
             }
+        }
+        (
+            "GET",
+            "/xbox-profile/users/xuid(2535400000000000)/profile/settings?settings=Gamertag",
+        ) => {
+            assert_eq!(auth, "XBL3.0 x=profile-hash;profile-ticket");
+            reply(
+                200,
+                json!({"profileUsers": [{"settings": [{"id": "Gamertag", "value": mock.xbox_profile_gamertag}]}]}),
+            )
         }
         ("POST", "/mc/launcher/login") => {
             let v: Value = serde_json::from_str(body).unwrap();
@@ -159,15 +184,57 @@ fn route(mock: &mut Mock, method: &str, path: &str, auth: &str, body: &str) -> (
             404,
             json!({"path": "/minecraft/profile", "errorType": "NOT_FOUND", "error": "NOT_FOUND"}),
         ),
-        ("GET", "/mc/minecraft/profile") => reply(
-            200,
-            json!({
-                "id": UUID, "name": "Notch",
-                "skins": [{"id": "s1", "state": "ACTIVE", "url": "http://textures.minecraft.net/texture/abc", "variant": "SLIM"}],
-                "capes": [{"id": "c1", "state": "INACTIVE", "url": "http://textures.minecraft.net/texture/cape1", "alias": "Migrator"},
-                          {"id": "c2", "state": "ACTIVE", "url": "http://textures.minecraft.net/texture/cape2", "alias": "Vanilla"}],
-            }),
-        ),
+        ("GET", "/mc/minecraft/profile") => {
+            assert_eq!(auth, "Bearer mc-token");
+            let active = |id| {
+                if mock.equipped_cape.as_deref().unwrap_or("c2") == id {
+                    "ACTIVE"
+                } else {
+                    "INACTIVE"
+                }
+            };
+            let skin = if mock.uploaded_skin {
+                "https://textures.minecraft.net/texture/uploaded"
+            } else {
+                "http://textures.minecraft.net/texture/abc"
+            };
+            reply(
+                200,
+                json!({
+                    "id": UUID, "name": mock.profile_name.as_deref().unwrap_or("Notch"),
+                    "skins": [{"id": "s1", "state": "ACTIVE", "url": skin, "variant": "SLIM"}],
+                    "capes": [{"id": "c1", "state": active("c1"), "url": "http://textures.minecraft.net/texture/cape1", "alias": "Migrator"},
+                              {"id": "c2", "state": active("c2"), "url": "http://textures.minecraft.net/texture/cape2", "alias": "Vanilla"}],
+                }),
+            )
+        }
+        ("POST", "/mc/minecraft/profile/skins") => {
+            assert_eq!(auth, "Bearer mc-token");
+            assert!(body.contains("name=\"variant\"\r\n\r\nslim"));
+            assert!(body.contains("filename=\"skin.png\"\r\nContent-Type: image/png"));
+            mock.uploaded_skin = true;
+            (204, String::new())
+        }
+        ("PUT", "/mc/minecraft/profile/capes/active") => {
+            assert_eq!(auth, "Bearer mc-token");
+            let v: Value = serde_json::from_str(body).unwrap();
+            mock.equipped_cape = str_field(&v, "capeId");
+            (204, String::new())
+        }
+        ("DELETE", "/mc/minecraft/profile/capes/active") => {
+            assert_eq!(auth, "Bearer mc-token");
+            mock.equipped_cape = Some(String::new());
+            (204, String::new())
+        }
+        ("GET", "/mc/minecraft/profile/name/VoxelBuilder/available") => {
+            assert_eq!(auth, "Bearer mc-token");
+            reply(200, json!({"status": "AVAILABLE"}))
+        }
+        ("PUT", "/mc/minecraft/profile/name/VoxelBuilder") => {
+            assert_eq!(auth, "Bearer mc-token");
+            mock.profile_name = Some("VoxelBuilder".into());
+            (204, String::new())
+        }
         ("POST", "/session/session/minecraft/join") => {
             let v: Value = serde_json::from_str(body).unwrap();
             if mock.join_refused {
@@ -218,7 +285,7 @@ fn serve(mock: Arc<Mutex<Mock>>) -> Endpoints {
             }
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
-            let body = String::from_utf8(body).unwrap();
+            let body = String::from_utf8_lossy(&body).into_owned();
             let (status, text) = {
                 let mut m = mock.lock().unwrap();
                 // A bare `GET /` is a local tool probing every new port (T3 Code does, on the Mac
@@ -243,6 +310,7 @@ fn serve(mock: Arc<Mutex<Mock>>) -> Endpoints {
         microsoft: format!("{base}/ms"),
         xbox_user: format!("{base}/xbl"),
         xsts: format!("{base}/xsts"),
+        xbox_profile: format!("{base}/xbox-profile"),
         minecraft: format!("{base}/mc"),
     }
 }
@@ -278,6 +346,7 @@ fn the_whole_chain() {
                 "slim".into()
             )),
             cape: Some("http://textures.minecraft.net/texture/cape2".into()),
+            local: None,
         }
     );
     assert_eq!(secrets.minecraft_token, "mc-token");
@@ -391,6 +460,7 @@ fn notch() -> Account {
         name: "Notch".into(),
         skin: None,
         cape: None,
+        local: None,
     }
 }
 
@@ -414,6 +484,7 @@ fn offline() -> Endpoints {
         microsoft: format!("http://127.0.0.1:{port}/ms"),
         xbox_user: format!("http://127.0.0.1:{port}/xbl"),
         xsts: format!("http://127.0.0.1:{port}/xsts"),
+        xbox_profile: format!("http://127.0.0.1:{port}/xbox-profile"),
         minecraft: format!("http://127.0.0.1:{port}/mc"),
     }
 }
@@ -490,6 +561,7 @@ fn splitscreen_gets_the_other_accounts_that_still_hold() {
         name: name.into(),
         skin: None,
         cape: None,
+        local: None,
     };
     let expired = Secrets {
         minecraft_expires_at: 0,
@@ -570,6 +642,7 @@ fn splitscreen_never_hands_over_an_account_sent_back_to_sign_in() {
         name: "Eve".into(),
         skin: None,
         cape: None,
+        local: None,
     };
     accounts.add(&store, eve, &refused).unwrap();
     accounts.selected = Some(UUID.into());
@@ -748,6 +821,7 @@ fn any_owner_opens_the_gate_and_the_one_who_plays_brings_the_session() {
         name: "Alex".into(),
         skin: None,
         cape: None,
+        local: None,
     });
     accounts.selected = Some("other".into());
     let pass = launch(&ep, Some("test-client"), &store, &mut accounts).unwrap();
@@ -822,7 +896,10 @@ fn a_selected_microsoft_account_without_ownership_plays_offline() {
 
 #[test]
 fn an_unowned_microsoft_account_plays_offline_without_a_game_session() {
-    let (requests, ep) = mock(|m| m.owns_game = false);
+    let (requests, ep) = mock(|m| {
+        m.owns_game = false;
+        m.xbox_profile_gamertag = Some("Voxel Builder".into());
+    });
     let tokens = || MsTokens {
         access: "ms-access-1".into(),
         refresh: "ms-refresh-1".into(),
@@ -831,12 +908,13 @@ fn an_unowned_microsoft_account_plays_offline_without_a_game_session() {
     let (again, _) = finish_sign_in(&ep, tokens()).unwrap();
     assert_eq!(account, again, "the Xbox identity keeps its local UUID");
     assert!(account.is_local_microsoft());
+    assert_eq!(account.display_name(), "Voxel Builder");
     assert!(!secrets.owns);
     let store = MemoryStore::default();
     let mut accounts = Accounts::default();
     accounts.add(&store, account.clone(), &secrets).unwrap();
     assert_eq!(accounts.find(&account.uuid), Some(&account));
-    assert_eq!(accounts.name_arg(), Some("OfflineUser"));
+    assert_eq!(accounts.name_arg(), Some("Voxel_Builder"));
     assert!(!accounts.has_owner(&store));
     assert_eq!(
         session::status(&store, &account.uuid).state,
@@ -846,10 +924,115 @@ fn an_unowned_microsoft_account_plays_offline_without_a_game_session() {
     let pass = launch_for_game(&offline(), None, &store, &mut accounts).unwrap();
     assert!(pass.session.is_none() && pass.owner.is_none());
     let java = java_player_with(&offline(), None, &store, &mut accounts).unwrap();
-    assert_eq!(java.name, "OfflineUser");
+    assert_eq!(java.name, "Voxel_Builder");
     assert_eq!(java.user_type, "legacy");
     assert!(java.token.is_empty());
     assert_eq!(requests.lock().unwrap().log.len(), before);
+}
+
+#[test]
+fn an_experimental_local_name_keeps_the_signed_in_players_look() {
+    let (_, ep) = mock(|m| m.owns_game = false);
+    let (account, secrets) = finish_sign_in(
+        &ep,
+        MsTokens {
+            access: "ms-access-1".into(),
+            refresh: "ms-refresh-1".into(),
+        },
+    )
+    .unwrap();
+    let store = MemoryStore::default();
+    let mut accounts = Accounts::default();
+    accounts.add(&store, account.clone(), &secrets).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let prior = crate::skins::files(dir.path(), "OfflineUser");
+    image::RgbaImage::from_pixel(64, 64, image::Rgba([40, 50, 60, 255]))
+        .save(&prior.0)
+        .unwrap();
+    image::RgbaImage::from_pixel(64, 32, image::Rgba([10, 20, 30, 255]))
+        .save(&prior.1)
+        .unwrap();
+    accounts.looks.insert(
+        "offlineuser".into(),
+        crate::skins::Look {
+            skin: true,
+            cape: true,
+            model: crate::skins::Model::Slim,
+        },
+    );
+    accounts
+        .set_local_microsoft_name(dir.path(), &account.uuid, "MyBuilder")
+        .unwrap();
+    accounts.add(&store, account.clone(), &secrets).unwrap();
+    assert_eq!(accounts.name_arg(), Some("MyBuilder"));
+    assert_eq!(accounts.selected().unwrap().gamertag(), Some("OfflineUser"));
+    let key = accounts.account_look_key(accounts.selected().unwrap());
+    assert_eq!(key, account.uuid);
+    let current = crate::skins::files(dir.path(), key);
+    assert_eq!(
+        std::fs::read(&prior.0).unwrap(),
+        std::fs::read(current.0).unwrap()
+    );
+    assert_eq!(
+        std::fs::read(&prior.1).unwrap(),
+        std::fs::read(current.1).unwrap()
+    );
+    assert_eq!(accounts.look(key).model, crate::skins::Model::Slim);
+}
+
+#[test]
+fn authenticated_profile_edits_refresh_the_owned_profile() {
+    use profile_edit::Edit;
+    let (requests, ep) = mock(|_| {});
+    let store = MemoryStore::default();
+    let accounts = signed_in(&store, &secrets("mc-token", true));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    let skin = dir.path().join("skin.png");
+    accounts.save_to(&path).unwrap();
+    image::RgbaImage::from_pixel(64, 64, image::Rgba([40, 50, 60, 255]))
+        .save(&skin)
+        .unwrap();
+    let apply = |edit| profile_edit::apply_at(&ep, Some("test-client"), &store, &path, UUID, edit);
+    assert!(apply(Edit::Cape(Some("another-users-cape".into()))).is_err());
+    assert!(!requests
+        .lock()
+        .unwrap()
+        .log
+        .iter()
+        .any(|(method, _, _)| method == "PUT"));
+    let loaded = apply(Edit::Read).unwrap();
+    assert_eq!(
+        loaded.iter().find(|cape| cape.active).unwrap().title,
+        "Vanilla"
+    );
+    apply(Edit::Skin(skin, crate::skins::Model::Slim)).unwrap();
+    assert!(Accounts::load_from(&path)
+        .selected()
+        .unwrap()
+        .skin
+        .as_ref()
+        .unwrap()
+        .0
+        .ends_with("/uploaded"));
+    let equipped = apply(Edit::Cape(Some("c1".into()))).unwrap();
+    assert_eq!(
+        equipped.iter().find(|cape| cape.active).unwrap().title,
+        "Migrator"
+    );
+    assert!(apply(Edit::Cape(None))
+        .unwrap()
+        .iter()
+        .all(|cape| !cape.active));
+    apply(Edit::Name("VoxelBuilder".into())).unwrap();
+    assert_eq!(Accounts::load_from(&path).name_arg(), Some("VoxelBuilder"));
+    requests.lock().unwrap().owns_game = false;
+    let before = requests.lock().unwrap().log.len();
+    assert!(apply(Edit::Cape(Some("c2".into()))).is_err());
+    let requests = requests.lock().unwrap();
+    assert!(requests.log[before..]
+        .iter()
+        .all(|(method, _, _)| method == "GET"));
 }
 
 #[test]
@@ -1009,6 +1192,7 @@ fn accounts_keep_secrets_in_the_store_only() {
         name: "Notch".into(),
         skin: None,
         cape: None,
+        local: None,
     };
     let secrets = Secrets {
         refresh_token: "r".into(),
@@ -1246,6 +1430,7 @@ fn has_owner_asks_the_selected_account_first() {
                 name: "Other".into(),
                 skin: None,
                 cape: None,
+                local: None,
             },
             &secrets("x-token", false),
         )
@@ -1312,6 +1497,7 @@ fn session_files_are_private_and_complete() {
         name: "Notch".into(),
         skin: None,
         cape: None,
+        local: None,
     };
     let secrets = Secrets {
         refresh_token: "r".into(),
@@ -1410,6 +1596,7 @@ fn offline_names_switch_with_accounts() {
             name: "Ludo".into(),
             skin: None,
             cape: None,
+            local: None,
         }],
         selected: Some("abc".into()),
         ..Accounts::default()
@@ -2792,6 +2979,7 @@ fn a_launch_as_another_account_leaves_the_selected_one() {
         name: "Alex".into(),
         skin: None,
         cape: None,
+        local: None,
     });
     // This launch plays as Alex: Notch's ownership opens the gate, and it is Alex who is told
     // to sign in again, so Alex played. Notch is still the one `account select` picked.
@@ -2830,6 +3018,7 @@ fn splitscreen_stops_renewing_other_accounts_once_out_of_time() {
         microsoft: url.clone(),
         xbox_user: url.clone(),
         xsts: url.clone(),
+        xbox_profile: url.clone(),
         minecraft: url,
     };
     let store = MemoryStore::default();
@@ -2843,6 +3032,7 @@ fn splitscreen_stops_renewing_other_accounts_once_out_of_time() {
         name: "Cal".into(),
         skin: None,
         cape: None,
+        local: None,
     };
     accounts.add(&store, cal, &expired).unwrap();
     accounts.selected = Some(UUID.into());
@@ -2917,6 +3107,7 @@ fn a_launch_saving_late_keeps_sign_ins_and_outs_made_meanwhile() {
         name: name.into(),
         skin: None,
         cape: None,
+        local: None,
     };
     let mut before = signed_in(&store, &secrets("mc-token", true));
     before.accounts.push(other("gone", "Leaving"));
@@ -3407,6 +3598,7 @@ fn unexpired_token_returning_401_is_refreshed_and_retried() {
         name: "Notch".into(),
         skin: None,
         cape: None,
+        local: None,
     };
     let secrets = Secrets {
         refresh_token: "ms-refresh-1".into(),

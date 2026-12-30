@@ -12,6 +12,7 @@ use std::{
 };
 
 const PREFIX: &str = "HorizonLook/1 ";
+const MAX_CARD: usize = 96 * 1024;
 const MAX_BOOK: u64 = 8 * 1024 * 1024;
 pub const ENV: &str = "HORIZON_FRIEND_LOOKS";
 
@@ -62,10 +63,24 @@ pub fn share(accounts: &Accounts, name: &str) -> Result<String, String> {
 }
 
 fn make_card(dir: &Path, name: &str, look: &skins::Look) -> Result<String, String> {
+    make_keyed_card(dir, name, name, look)
+}
+
+pub fn share_profile(accounts: &Accounts, name: &str, key: &str) -> Result<String, String> {
+    let key = accounts.resolved_look_key(key);
+    make_keyed_card(&skins::dir(), name, key, &accounts.look(key))
+}
+
+fn make_keyed_card(
+    dir: &Path,
+    name: &str,
+    key: &str,
+    look: &skins::Look,
+) -> Result<String, String> {
     if !account::valid_offline_name(name) || (!look.skin && !look.cape) {
         return Err("Equip a skin or cape before copying a look.".into());
     }
-    let (skin, cape) = skins::files(dir, name);
+    let (skin, cape) = skins::files(dir, key);
     let read = |path: PathBuf, cape| image(&fs::read(path).map_err(|e| e.to_string())?, cape);
     let card = Friend {
         name: name.to_owned(),
@@ -80,6 +95,56 @@ fn make_card(dir: &Path, name: &str, look: &skins::Look) -> Result<String, Strin
         "{PREFIX}{}",
         serde_json::to_string(&card).map_err(|e| e.to_string())?
     ))
+}
+
+fn parse_card(code: &str) -> Result<Friend, String> {
+    let invalid = "Choose a valid Horizon look.";
+    let code = code
+        .trim()
+        .strip_prefix(PREFIX)
+        .filter(|s| s.len() <= MAX_CARD)
+        .ok_or(invalid)?;
+    let mut friend: Friend = serde_json::from_str(code).map_err(|_| invalid)?;
+    if !account::valid_offline_name(&friend.name) || !friend.address.is_empty() {
+        return Err(invalid.into());
+    }
+    let look = friend.look.as_mut().ok_or(invalid)?;
+    if look.skin.is_none() && look.cape.is_none() {
+        return Err(invalid.into());
+    }
+    for (part, cape) in [(&mut look.skin, false), (&mut look.cape, true)] {
+        if let Some(data) = part {
+            *data = image(&STANDARD.decode(&*data).map_err(|_| invalid)?, cape)?;
+        }
+    }
+    Ok(friend)
+}
+
+pub fn import_profile(
+    path: &Path,
+    dir: &Path,
+    key: &str,
+    previous: &skins::Look,
+) -> Result<skins::Look, String> {
+    let mut code = String::new();
+    fs::File::open(path)
+        .and_then(|file| {
+            file.take((MAX_CARD + PREFIX.len() + 1) as u64)
+                .read_to_string(&mut code)
+        })
+        .map_err(|error| error.to_string())?;
+    let look = parse_card(&code)?
+        .look
+        .ok_or("The Horizon look is empty.")?;
+    let unpack = |data: Option<String>| {
+        data.map(|value| STANDARD.decode(value).map_err(|e| e.to_string()))
+            .transpose()
+    };
+    let remote = skins::RemoteLook {
+        skin: unpack(look.skin)?.map(|png| (png, look.model)),
+        cape: unpack(look.cape)?,
+    };
+    skins::keep_remote(dir, key, &remote, previous)
 }
 
 fn valid_address(value: &str) -> bool {
@@ -175,25 +240,7 @@ pub fn change(path: &Path, change: Change<'_>) -> Result<Vec<Friend>, String> {
             }
         }
         Change::Paste(code) => {
-            let invalid = "Copy a Horizon look code first.";
-            let code = code
-                .trim()
-                .strip_prefix(PREFIX)
-                .filter(|s| s.len() <= 96 * 1024)
-                .ok_or(invalid)?;
-            let mut friend: Friend = serde_json::from_str(code).map_err(|_| invalid)?;
-            if !account::valid_offline_name(&friend.name) || !friend.address.is_empty() {
-                return Err(invalid.into());
-            }
-            let look = friend.look.as_mut().ok_or(invalid)?;
-            if look.skin.is_none() && look.cape.is_none() {
-                return Err(invalid.into());
-            }
-            for (part, cape) in [(&mut look.skin, false), (&mut look.cape, true)] {
-                if let Some(data) = part {
-                    *data = image(&STANDARD.decode(&*data).map_err(|_| invalid)?, cape)?;
-                }
-            }
+            let mut friend = parse_card(code)?;
             if let Some(old) = friends
                 .iter_mut()
                 .find(|f| f.name.eq_ignore_ascii_case(&friend.name))
@@ -221,6 +268,28 @@ pub fn change(path: &Path, change: Change<'_>) -> Result<Vec<Friend>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_account_look_file_can_be_imported_by_another_player() {
+        let dir = tempfile::tempdir().unwrap();
+        let uuid = "msa-offline-0123456789abcdef0123456789abcdef";
+        let entries = skins::catalog::entries(dir.path());
+        let skin = entries.iter().find(|item| !item.cape).unwrap();
+        let cape = entries.iter().find(|item| item.cape).unwrap();
+        let look = skin.equip(dir.path(), uuid, &Default::default()).unwrap();
+        let look = cape.equip(dir.path(), uuid, &look).unwrap();
+        let path = dir.path().join("Skye.horizonlook");
+        fs::write(
+            &path,
+            make_keyed_card(dir.path(), "Skye", uuid, &look).unwrap(),
+        )
+        .unwrap();
+        let imported = import_profile(&path, dir.path(), "Builder", &Default::default()).unwrap();
+        assert_eq!(imported, look);
+        let (skin, cape) = skins::files(dir.path(), "Builder");
+        assert!(skins::read_skin(&fs::read(skin).unwrap()).is_ok());
+        assert!(skins::read_cape(&fs::read(cape).unwrap()).is_ok());
+    }
     #[test]
     fn sharing_preserves_address_and_rejects_untrusted_fields() {
         let temp = tempfile::tempdir().unwrap();
