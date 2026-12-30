@@ -23,8 +23,9 @@ def verify(package: Path, catalog: bytes) -> None:
                 "horizonvanilla" in item["CFBundleURLSchemes"] for item in info["CFBundleURLTypes"]
             ):
                 raise ValueError("Wrong iOS Vanilla companion identity or URL scheme")
-            if not archive.getinfo(prefix + info["CFBundleExecutable"]).file_size:
-                raise ValueError("Empty iOS executable")
+            executable = archive.read(prefix + info["CFBundleExecutable"])
+            if info.get("CFBundleDisplayName") != "Horizon Vanilla" or b"HorizonVanillaHome\0" not in executable:
+                raise ValueError("iOS companion is missing the Horizon Vanilla launcher")
             if not any(name.startswith(prefix + "java_runtimes/") and name.endswith("/release") for name in names):
                 raise ValueError("iOS companion is missing its Java runtime")
             path = prefix + "vanilla-releases.txt"

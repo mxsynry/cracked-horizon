@@ -45,8 +45,9 @@ class MobilePackageTests(unittest.TestCase):
         with ZipFile(self.root / "Horizon-Vanilla-iOS.ipa", "w") as archive:
             archive.writestr(root + "Info.plist", plistlib.dumps(dict(
                 CFBundleIdentifier="dev.horizon.vanilla", CFBundleExecutable="App",
+                CFBundleDisplayName="Horizon Vanilla",
                 CFBundleURLTypes=[dict(CFBundleURLSchemes=["horizonvanilla"])])))
-            archive.writestr(root + "App", b"java")
+            archive.writestr(root + "App", b"java\0HorizonVanillaHome\0")
             archive.writestr(root + "java_runtimes/17/release", b"runtime")
             archive.writestr(root + "vanilla-releases.txt", self.catalog)
 

@@ -80,6 +80,38 @@ class MobileVanillaTests(unittest.TestCase):
                 build_sources.stage("vanilla-ios", checkout, "distribution")
             self.assertEqual(destination.read_bytes(), b"local")
 
+    def test_ios_port_restores_the_reference_tree_then_applies_distribution_changes(self):
+        checkout = self.root / "source"
+        checkout.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=checkout, text=True).strip()
+
+        git("init", "-q")
+        (checkout / "LICENSE").write_bytes(b"upstream\n")
+        (checkout / "THIRD_PARTY_NOTICES.md").write_bytes(b"notices\n")
+        git("add", ".")
+        git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "initial")
+        revision = git("rev-parse", "HEAD")
+
+        (checkout / "engine").write_bytes(b"ported\n")
+        git("add", "engine")
+        reference_tree = git("write-tree")
+        port = b"diff --git a/engine b/engine\nnew file mode 100644\n--- /dev/null\n+++ b/engine\n@@ -0,0 +1 @@\n+ported\n"
+        (self.root / "port.patch").write_bytes(port)
+        git("rm", "-f", "engine")
+        (self.root / "launcher.patch").write_bytes(b"--- a/engine\n+++ b/engine\n@@ -1 +1 @@\n-ported\n+launcher\n")
+        for name in ("sources.json", "build_sources.py"):
+            (self.root / name).touch()
+        pin = dict(repository="horizon-rust/horizon", revision=revision, artifact="ios-test",
+                   reference_port=dict(file="port.patch", tree=reference_tree), patches=[{"file": "launcher.patch"}])
+        with patch.object(build_sources, "MOBILE", self.root), patch.dict(build_sources.PLATFORMS, {"ios": pin}):
+            build_sources.stage("ios", checkout, "distribution")
+        self.assertEqual((checkout / "engine").read_bytes(), b"launcher\n")
+        with ZipFile(checkout / "dist/ios-test-build-info.zip") as archive:
+            self.assertEqual(archive.read("port.patch"), port)
+            self.assertEqual(json.loads(archive.read("BUILD.json"))["reference_port"]["tree"], reference_tree)
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "The APK runs on an Ubuntu runner")
     def test_apk_build_uses_installed_sdk_and_requests_only_missing_packages(self):
         workflow = Path(__file__).resolve().parents[1] / ".github/workflows/vanilla-mobile.yml"
@@ -140,16 +172,17 @@ class MobileVanillaTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "release lists differ"):
             verify(path, b"1.21.1\n")
 
-    def test_ios_rejects_stock_url_scheme_and_missing_runtime(self):
+    def test_ios_requires_its_launcher_url_scheme_and_runtime(self):
         path = self.root / "vanilla.ipa"
         prefix = "Payload/AngelAuraAmethyst.app/"
 
-        def make(scheme, runtime):
+        def make(scheme, runtime, launcher=True):
             with ZipFile(path, "w") as archive:
                 info = dict(CFBundleIdentifier="dev.horizon.vanilla", CFBundleExecutable="App",
+                            CFBundleDisplayName="Horizon Vanilla",
                             CFBundleURLTypes=[dict(CFBundleURLSchemes=[scheme])])
                 archive.writestr(prefix + "Info.plist", plistlib.dumps(info))
-                archive.writestr(prefix + "App", b"ARM64")
+                archive.writestr(prefix + "App", b"ARM64\0HorizonVanillaHome\0" if launcher else b"ARM64")
                 archive.writestr(prefix + "vanilla-releases.txt", self.catalog)
                 if runtime:
                     archive.writestr(prefix + "java_runtimes/java-21-openjdk/release", b"21")
@@ -159,6 +192,9 @@ class MobileVanillaTests(unittest.TestCase):
             verify(path, self.catalog)
         make("horizonvanilla", False)
         with self.assertRaisesRegex(ValueError, "Java runtime"):
+            verify(path, self.catalog)
+        make("horizonvanilla", True, launcher=False)
+        with self.assertRaisesRegex(ValueError, "Horizon Vanilla launcher"):
             verify(path, self.catalog)
         make("horizonvanilla", True)
         verify(path, self.catalog)

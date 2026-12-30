@@ -44,9 +44,14 @@
     ]
   },
   "ios": {
-    "repository": "Kelly-Inc/horizon-ios",
-    "revision": "cd2fbebaac98c43dcaa9492e139bc787617895ff",
+    "repository": "horizon-rust/horizon",
+    "revision": "f644096b6fb423417665efbf1c46b5e53a1a6233",
     "artifact": "Horizon-Mobile-iOS",
+    "reference_port": {
+      "file": "ios/horizon-port.patch",
+      "from": "https://github.com/Kelly-Inc/horizon-ios/tree/cd2fbebaac98c43dcaa9492e139bc787617895ff",
+      "tree": "22ff4393a6185378b7e8d01cc5159ab6821cfbb2"
+    },
     "patches": [
       {
         "file": "ios/input-and-rendering.patch",
@@ -78,6 +83,12 @@
         "file": "ios/parity.patch",
         "from": [
           "Horizon Offline mobile library, profile and launcher integration"
+        ]
+      },
+      {
+        "file": "ios/game-modes.patch",
+        "from": [
+          "Horizon Mobile game-mode picker"
         ]
       }
     ],
@@ -132,6 +143,12 @@
         "file": "vanilla/ios-handoff.patch",
         "from": [
           "Horizon Offline mobile library, profile and launcher integration"
+        ]
+      },
+      {
+        "file": "vanilla/ios-home.patch",
+        "from": [
+          "Horizon Vanilla launcher and native Horizon handoff"
         ]
       }
     ],

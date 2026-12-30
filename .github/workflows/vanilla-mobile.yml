@@ -142,7 +142,7 @@ jobs:
           persist-credentials: false
           path: distribution
           sparse-checkout: mobile
-      - name: Read Amethyst iOS pin
+      - name: Read the Java bridge source pin
         id: pin
         working-directory: distribution
         run: python3 mobile/build_sources.py vanilla-ios pin "$GITHUB_OUTPUT"
@@ -153,13 +153,13 @@ jobs:
           submodules: recursive
           persist-credentials: false
           path: source
-      - name: Apply Vanilla profile support
+      - name: Assemble Horizon Vanilla and its Java bridge
         run: python3 ../distribution/mobile/build_sources.py vanilla-ios stage . "$GITHUB_SHA"
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: zulu
           java-version: '8'
-      - name: Build and audit the full iOS companion
+      - name: Build and audit Horizon Vanilla for iOS
         run: |
           set -euo pipefail
           HOMEBREW_NO_AUTO_UPDATE=1 brew install make ldid

@@ -64,11 +64,13 @@ Extract the ZIP for your device. It contains two apps. **Open Horizon Mobile fir
 | --- | --- | --- |
 | Horizon | Your usual native profile and add-ons | Existing worlds |
 | Clean Horizon | The native engine with add-ons disabled | A separate `clean-horizon` folder |
-| Vanilla Java | Your chosen Java release in the Amethyst companion | A separate folder for each release |
+| Vanilla Java | Your chosen Java release in the Horizon Vanilla companion | A separate folder for each release |
 
 Switching native profiles restarts the Android app. On iOS, close Horizon in the app switcher and reopen it. For Vanilla Java, select a release in Horizon and tap **Play** in the companion. The companion has its own offline accounts for installed versions.
 
 Use **Library** to import worlds, back up profiles and save local friends. The mobile wardrobe includes skins, capes and public texture lookups. Both platforms support gyroscope aiming, and iOS 26 adds Liquid Glass controls. Starling is a separate Android app that opens the same Java companion. [Compare features and see installation steps](docs/mobile-builds.md).
+
+On iPhone and iPad, Horizon Vanilla has a Starling-inspired Play screen. Choose **Play Horizon without JIT** to open the native app. The bundled Java runtime requires JIT when launching Java Edition. [How iOS handles the two engines](docs/mobile-builds.md#ios-and-jit)
 
 ## Move clients and servers
 

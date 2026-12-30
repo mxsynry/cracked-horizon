@@ -1,10 +1,12 @@
-## Horizon Offline 0.7.3
+## Horizon Offline 0.7.4
 
 - Set up Microsoft sign-in on desktop under **Settings → Accounts** with an approved Application
   (client) ID. Desktop and native iOS builds can also receive the ID from **launcher compile**.
 
 ### Phones and tablets
 
+- Horizon Vanilla on iPhone and iPad opens to a Starling-inspired Play screen with release selection, accounts, library and settings. The launcher opens without JIT. Its Java runtime needs JIT to play. **Play Horizon without JIT** opens the native app.
+- Native iOS builds assemble the reviewed port from official Horizon source and the port carried in this repository.
 - Open **Play → Game mode** to choose a native profile or a Java release. **Install-Horizon-iOS.zip** and **Install-Horizon-Android.zip** contain Horizon Mobile and the Vanilla Java companion. Starling can open the same Android companion.
 - Use **Library** to import worlds and compatible client archives into a separate profile. Back up worlds, player records and settings in **.hfmc** or **.sfmc** format. Add local friends by name and save a server address for quick joining.
 - Manage saved offline names in **Accounts**. The mobile wardrobe includes 36 skins and capes, PNG imports, and public lookups from Minecraft, Ely.by, Laby.net and TLauncher. iPhone and iPad also support importing add-ons from Files.

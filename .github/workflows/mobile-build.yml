@@ -288,7 +288,7 @@ jobs:
           with open("launcher/Cargo.toml", "rb") as manifest:
               print("HORIZON_LAUNCHER_VERSION=" + tomllib.load(manifest)["package"]["version"])
           PYVERSION
-      - name: Read iOS source pin
+      - name: Read official Horizon base for iOS
         id: pin
         working-directory: distribution
         run: python3 mobile/build_sources.py ios pin "$GITHUB_OUTPUT"
@@ -298,7 +298,7 @@ jobs:
           ref: ${{ steps.pin.outputs.revision }}
           persist-credentials: false
           path: source
-      - name: Apply Horizon Offline source changes
+      - name: Assemble the in-repository iOS port
         run: python3 ../distribution/mobile/build_sources.py ios stage . "$GITHUB_SHA"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
         with:

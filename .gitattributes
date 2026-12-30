@@ -17,8 +17,10 @@ crates/horizon-client/assets/horizon/lang/*.json merge=horizon-lang
 # The carried horizon-mixins patch is hashed into its tool's release tag: the same bytes on every OS.
 tools/mixins/*.patch text eol=lf
 mobile/*/*.patch text eol=lf whitespace=-blank-at-eol,-blank-at-eof
+mobile/ios/horizon-port.patch linguist-generated=true whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
 # Unified diff context adds a space before the upstream Info.plist tabs.
 mobile/vanilla/ios.patch whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
+mobile/vanilla/ios-home.patch whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
 mobile/ios/mobile.patch whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
 mobile/ios/profiles.patch whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
 

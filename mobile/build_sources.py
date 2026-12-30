@@ -30,6 +30,16 @@ def check_revision(source: Path, pin: dict) -> None:
         raise SystemExit(f"Expected {pin['repository']} at {pin['revision']}, found {head}")
 
 
+def stage_reference_port(source: Path, reference: dict) -> dict:
+    """Restore the credited iOS port on the official base and verify its exact Git tree."""
+    patch = MOBILE / reference["file"]
+    subprocess.run(["git", "apply", "--index", "--whitespace=nowarn", patch], cwd=source, check=True)
+    actual = subprocess.check_output(["git", "write-tree"], cwd=source, text=True).strip()
+    if actual != reference["tree"]:
+        raise SystemExit(f"Expected iOS reference tree {reference['tree']}, found {actual}")
+    return dict(reference, sha256=hashlib.sha256(patch.read_bytes()).hexdigest())
+
+
 def stage_overlay(source: Path, overlay: Path, pin: dict) -> str:
     """Import only explicitly selected files from the pinned Android fork."""
     check_revision(overlay, pin)
@@ -135,6 +145,8 @@ def stage(platform: str, source: Path, distribution_revision: str, overlay: Path
         if overlay is None:
             raise SystemExit(f"{platform} requires --overlay pointing to its pinned checkout")
         details["overlay_sha256"] = stage_overlay(source, overlay, pin["overlay"])
+    if "reference_port" in pin:
+        details["reference_port"] = stage_reference_port(source, pin["reference_port"])
     baseline = subprocess.check_output(["git", "write-tree"], cwd=source, text=True).strip()
     paths = [MOBILE / patch["file"] for patch in pin["patches"]]
     subprocess.run(["git", "apply", "--index", "--whitespace=error", *paths], cwd=source, check=True)
@@ -156,6 +168,9 @@ def stage(platform: str, source: Path, distribution_revision: str, overlay: Path
     dist.mkdir(exist_ok=True)
     with ZipFile(dist / f"{pin['artifact']}-build-info.zip", "w", ZIP_DEFLATED) as archive:
         archive.writestr("BUILD.json", json.dumps(details, indent=2) + "\n")
+        if "reference_port" in pin:
+            port_file = pin["reference_port"]["file"]
+            archive.write(MOBILE / port_file, port_file)
         if "catalog" in pin:
             archive.writestr("vanilla/releases.txt", catalog)
         if "overlay" in pin:

@@ -1,0 +1,500 @@
+diff --git a/Natives/CMakeLists.txt b/Natives/CMakeLists.txt
+index 2f744d79968d763ac42110d8e866c6ba9a194606..b23d1234db851da8a3a48e90201e076d7b21d3e0 100644
+--- a/Natives/CMakeLists.txt
++++ b/Natives/CMakeLists.txt
+@@ -144,6 +144,7 @@ add_executable(AngelAuraAmethyst
+   DownloadProgressViewController.m
+   FileListViewController.m
+   GameSurfaceView.m
++  HorizonVanillaHome.m
+   JavaGUIViewController.m
+   LauncherMenuViewController.m
+   LauncherNavigationController.m
+diff --git a/Natives/Info.plist b/Natives/Info.plist
+index 0d870998496a8eada007f607eff1c8a8fca6f952..9e68258a396bfe692d3ebe1873cde443c451fb2d 100644
+--- a/Natives/Info.plist
++++ b/Natives/Info.plist
+@@ -9,7 +9,7 @@
+ 	<key>CFBundleDevelopmentRegion</key>
+ 	<string>en</string>
+ 	<key>CFBundleDisplayName</key>
+-	<string>Vanilla</string>
++	<string>Horizon Vanilla</string>
+ 	<key>CFBundleExecutable</key>
+ 	<string>AngelAuraAmethyst</string>
+ 	<key>CFBundleIcons</key>
+diff --git a/Natives/LauncherMenuViewController.h b/Natives/LauncherMenuViewController.h
+index d958a079c1ab6275f225cf414dfa2196ee3f47b4..674e0f8fd776a51819e6bc2f7493f7dffcdca659 100644
+--- a/Natives/LauncherMenuViewController.h
++++ b/Natives/LauncherMenuViewController.h
+@@ -1,6 +1,6 @@
+ #import <UIKit/UIKit.h>
+ 
+-#define sidebarNavController ((UINavigationController *)self.splitViewController.viewControllers[0])
++#define sidebarNavController ((UINavigationController *)[self.splitViewController viewControllerForColumn:UISplitViewControllerColumnPrimary])
+ #define sidebarViewController ((LauncherMenuViewController *)sidebarNavController.viewControllers[0])
+ 
+ @interface LauncherMenuCustomItem : NSObject
+@@ -17,7 +17,9 @@
+ @property(nonatomic) BOOL isInitialVc;
+ 
+ - (void)restoreHighlightedSelection;
++- (void)showHorizonHome;
+ - (void)selectAccount:(UIButton *)sender;
++- (void)showAccountsFrom:(UIButton *)sender resumePlay:(BOOL)resumePlay;
+ - (void)updateAccountInfo;
+ - (UIBarButtonItem *)drawAccountButton;
+ 
+diff --git a/Natives/LauncherMenuViewController.m b/Natives/LauncherMenuViewController.m
+index c9da43ec6eec00e8d4076b0103b629593449ddf8..42ae087c00aefc5184d60e9afefcb42653dec493 100644
+--- a/Natives/LauncherMenuViewController.m
++++ b/Natives/LauncherMenuViewController.m
+@@ -2,6 +2,7 @@
+ #import "AccountListViewController.h"
+ #import "AFNetworking.h"
+ #import "ALTServerConnection.h"
++#import "HorizonVanillaHome.h"
+ #import "LauncherNavigationController.h"
+ #import "LauncherMenuViewController.h"
+ #import "LauncherNewsViewController.h"
+@@ -47,39 +48,28 @@
+ 
+ @implementation LauncherMenuViewController
+ 
+-#define contentNavigationController ((LauncherNavigationController *)self.splitViewController.viewControllers[1])
++#define contentNavigationController ((LauncherNavigationController *)[self.splitViewController viewControllerForColumn:UISplitViewControllerColumnSecondary])
+ 
+ - (void)viewDidLoad {
+     [super viewDidLoad];
+     
+     self.isInitialVc = YES;
+     
+-    UIImageView *titleView = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"AppLogo"]];
+-    [titleView setContentMode:UIViewContentModeScaleAspectFit];
++    UILabel *titleView = [UILabel new];
++    titleView.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
++    titleView.adjustsFontForContentSizeCategory = YES;
++    titleView.text = NSLocalizedString(@"Horizon Vanilla", nil);
+     self.navigationItem.titleView = titleView;
+     [titleView sizeToFit];
+     
+     self.options = @[
+-        [LauncherMenuCustomItem vcClass:LauncherNewsViewController.class],
++        [LauncherMenuCustomItem vcClass:HorizonVanillaHome.class],
+         [LauncherMenuCustomItem vcClass:LauncherProfilesViewController.class],
+         [LauncherMenuCustomItem vcClass:LauncherPreferencesViewController.class],
++        [LauncherMenuCustomItem vcClass:LauncherNewsViewController.class],
+     ].mutableCopy;
+-    [self.options addObject:(id)[LauncherMenuCustomItem title:@"Open Horizon" imageName:@"AppLogo" action:^{
+-        NSURL *home = [NSURL URLWithString:@"horizonoffline://home"];
+-        [UIApplication.sharedApplication openURL:home options:@{} completionHandler:^(BOOL opened) {
+-            if (opened) return;
+-            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Install Horizon Mobile"
+-                message:@"Install and sign the native Horizon IPA from Install-Horizon-iOS.zip."
+-                preferredStyle:UIAlertControllerStyleAlert];
+-            [alert addAction:[UIAlertAction actionWithTitle:@"View releases" style:UIAlertActionStyleDefault
+-                handler:^(UIAlertAction *action) {
+-                    NSURL *release = [NSURL URLWithString:@"https://github.com/mxsynry/cracked-horizon/releases"];
+-                    [UIApplication.sharedApplication openURL:release options:@{} completionHandler:nil];
+-                }]];
+-            [alert addAction:[UIAlertAction actionWithTitle:localize(@"Cancel", nil)
+-                style:UIAlertActionStyleCancel handler:nil]];
+-            [self presentViewController:alert animated:YES completion:nil];
+-        }];
++    [self.options addObject:(id)[LauncherMenuCustomItem title:NSLocalizedString(@"Open Horizon", nil) imageName:@"bolt.slash" action:^{
++        HorizonVanillaOpenNative(contentNavigationController.topViewController);
+     }]];
+     if (realUIIdiom != UIUserInterfaceIdiomTV) {
+         [self.options addObject:(id)[LauncherMenuCustomItem
+@@ -147,33 +137,10 @@
+     
+     [self updateAccountInfo];
+     
+-    NSIndexPath *indexPath = [NSIndexPath indexPathForRow:1 inSection:0];
+-    [self.tableView selectRowAtIndexPath:indexPath animated:YES scrollPosition:UITableViewScrollPositionNone];
++    NSIndexPath *indexPath = [NSIndexPath indexPathForRow:0 inSection:0];
++    [self.tableView selectRowAtIndexPath:indexPath animated:NO scrollPosition:UITableViewScrollPositionNone];
+     [self tableView:self.tableView didSelectRowAtIndexPath:indexPath];
+-    self.lastSelectedIndex = 1;
+-    
+-    if (getEntitlementValue(@"get-task-allow")) {
+-        [self displayProgress:localize(@"login.jit.checking", nil)];
+-        if (isJITEnabled(false)) {
+-            [self displayProgress:localize(@"login.jit.enabled", nil)];
+-            [self displayProgress:nil];
+-        } else if (@available(iOS 17.0, *)) {
+-            // enabling JIT for 17.0+ is done when we actually launch the game
+-        } else {
+-            [self enableJITWithAltKit];
+-        }
+-    } else if (!NSProcessInfo.processInfo.macCatalystApp && !getenv("SIMULATOR_DEVICE_NAME")) {
+-        [self displayProgress:localize(@"login.jit.fail", nil)];
+-        [self displayProgress:nil];
+-        UIAlertController* alert = [UIAlertController alertControllerWithTitle:localize(@"login.jit.fail.title", nil)
+-            message:localize(@"login.jit.fail.description_unsupported", nil)
+-            preferredStyle:UIAlertControllerStyleAlert];
+-        UIAlertAction* okAction = [UIAlertAction actionWithTitle:localize(@"OK", nil) style:UIAlertActionStyleDefault handler:^(id action){
+-            exit(-1);
+-        }];
+-        [alert addAction:okAction];
+-        [self presentViewController:alert animated:YES completion:nil];
+-    }
++    self.lastSelectedIndex = 0;
+ }
+ 
+ - (void)viewWillAppear:(BOOL)animated {
+@@ -199,6 +166,16 @@
+     return self.accountBtnItem;
+ }
+ 
++- (void)showHorizonHome {
++    [self loadViewIfNeeded];
++    if (self.lastSelectedIndex != 0) {
++        NSIndexPath *home = [NSIndexPath indexPathForRow:0 inSection:0];
++        [self tableView:self.tableView didSelectRowAtIndexPath:home];
++    }
++    [contentNavigationController popToRootViewControllerAnimated:NO];
++    [self restoreHighlightedSelection];
++}
++
+ - (void)restoreHighlightedSelection {
+     // Restore the selected row when the view appears again
+     NSIndexPath *indexPath = [NSIndexPath indexPathForRow:self.lastSelectedIndex inSection:0];
+@@ -249,19 +226,26 @@
+         ((LauncherMenuCustomItem *)selected).action();
+     } else {
+         if(self.isInitialVc) {
++            NSArray<UIViewController *> *detail = contentNavigationController.viewControllers;
++            if (detail.count) selected.vcArray = detail;
+             self.isInitialVc = NO;
+         } else {
+             self.options[self.lastSelectedIndex].vcArray = contentNavigationController.viewControllers;
+             [contentNavigationController setViewControllers:selected.vcArray animated:NO];
+             self.lastSelectedIndex = indexPath.row;
+         }
+-        selected.vcArray[0].navigationItem.rightBarButtonItem = self.accountBtnItem;
+-        selected.vcArray[0].navigationItem.leftBarButtonItem = self.splitViewController.displayModeButtonItem;
+-        selected.vcArray[0].navigationItem.leftItemsSupplementBackButton = true;
++        UIViewController *root = selected.vcArray.firstObject;
++        if (![root isKindOfClass:HorizonVanillaHome.class]) root.navigationItem.rightBarButtonItem = self.accountBtnItem;
++        root.navigationItem.leftBarButtonItem = self.splitViewController.displayModeButtonItem;
++        root.navigationItem.leftItemsSupplementBackButton = YES;
+     }
+ }
+ 
+ - (void)selectAccount:(UIButton *)sender {
++    [self showAccountsFrom:sender resumePlay:sender != self.accountButton];
++}
++
++- (void)showAccountsFrom:(UIButton *)sender resumePlay:(BOOL)resumePlay {
+     AccountListViewController *vc = [[AccountListViewController alloc] init];
+     vc.whenDelete = ^void(NSString* name) {
+         if ([name isEqualToString:getPrefObject(@"internal.selected_account")]) {
+@@ -273,7 +257,7 @@
+     vc.whenItemSelected = ^void() {
+         setPrefObject(@"internal.selected_account", BaseAuthenticator.current.authData[@"username"]);
+         [self updateAccountInfo];
+-        if (sender != self.accountButton && [sender isKindOfClass:UIControl.class]) {
++        if (resumePlay && [sender isKindOfClass:UIControl.class]) {
+             [sender sendActionsForControlEvents:UIControlEventPrimaryActionTriggered];
+         }
+     };
+@@ -285,10 +269,11 @@
+     popoverController.sourceRect = sender.bounds;
+     popoverController.permittedArrowDirections = UIPopoverArrowDirectionAny;
+     popoverController.delegate = vc;
+-    [self presentViewController:vc animated:YES completion:nil];
++    [contentNavigationController.topViewController presentViewController:vc animated:YES completion:nil];
+ }
+ 
+ - (void)updateAccountInfo {
++    [contentNavigationController refreshHorizonHome];
+     NSDictionary *selected = BaseAuthenticator.current.authData;
+     CGSize size = CGSizeMake(contentNavigationController.view.frame.size.width, contentNavigationController.view.frame.size.height);
+     
+diff --git a/Natives/LauncherNavigationController.h b/Natives/LauncherNavigationController.h
+index 79abbd5ec71601bece5fa19a91b157dce04b5f62..0135699fdd0419dff1a3a08aceff5ae767101197 100644
+--- a/Natives/LauncherNavigationController.h
++++ b/Natives/LauncherNavigationController.h
+@@ -9,7 +9,11 @@ NSMutableArray<NSDictionary *> *localVersionList, *remoteVersionList;
+ 
+ - (void)enterModInstallerWithPath:(NSString *)path hitEnterAfterWindowShown:(BOOL)hitEnter;
+ - (void)fetchLocalVersionList;
+-- (void)selectVanillaURL:(NSURL *)url;
++- (BOOL)selectVanillaURL:(NSURL *)url;
++- (void)performInstallOrShowDetails:(id)sender;
++- (void)refreshHorizonHome;
++@property(nonatomic, readonly) BOOL canPlay;
++@property(nonatomic, readonly) BOOL downloadingGame;
+ - (void)setInteractionEnabled:(BOOL)enable forDownloading:(BOOL)downloading;
+ 
+ @end
+diff --git a/Natives/LauncherNavigationController.m b/Natives/LauncherNavigationController.m
+index c0c4b6c05b55437f39bb00d92e8a53a3c594577b..02753af19d8679858782f4aa8652cdeea36dd961 100644
+--- a/Natives/LauncherNavigationController.m
++++ b/Natives/LauncherNavigationController.m
+@@ -4,6 +4,7 @@
+ #import "ALTServerConnection.h"
+ #import "CustomControlsViewController.h"
+ #import "DownloadProgressViewController.h"
++#import "HorizonVanillaHome.h"
+ #import "JavaGUIViewController.h"
+ #import "LauncherMenuViewController.h"
+ #import "LauncherNavigationController.h"
+@@ -36,6 +37,7 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+ @property(nonatomic) UIButton* buttonInstall;
+ @property(nonatomic) UIBarButtonItem* buttonInstallItem;
+ @property(nonatomic) int profileSelectedAt;
++- (BOOL)selectVanillaVersion:(NSString *)version;
+ 
+ @end
+ 
+@@ -127,6 +129,7 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+     }
+ 
+     [self fetchRemoteVersionList];
++    [self refreshHorizonHome];
+     [NSNotificationCenter.defaultCenter addObserver:self
+         selector:@selector(receiveNotification:) 
+         name:@"InstallModpack"
+@@ -184,6 +187,7 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+     // Local versions can open while the online catalog is loading.
+     if (![BaseAuthenticator.current isKindOfClass:MicrosoftAuthenticator.class]) {
+         [(id)(self.buttonInstall ?: self.buttonInstallItem) setEnabled:YES];
++        [self refreshHorizonHome];
+     }
+     remoteVersionList = @[
+         @{@"id": @"latest-release", @"type": @"release"},
+@@ -198,35 +202,49 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+         NSDebugLog(@"[VersionList] Got %d versions", remoteVersionList.count);
+         setPrefObject(@"internal.latest_version", responseObject[@"latest"]);
+         [(id)(self.buttonInstall ?: self.buttonInstallItem) setEnabled:YES];
++        [self refreshHorizonHome];
+     } failure:^(NSURLSessionTask *operation, NSError *error) {
+         NSDebugLog(@"[VersionList] Warning: Unable to fetch version list: %@", error.localizedDescription);
+         [(id)(self.buttonInstall ?: self.buttonInstallItem) setEnabled:YES];
++        [self refreshHorizonHome];
+     }];
+ }
+ 
+-- (void)selectVanillaURL:(NSURL *)url {
++- (BOOL)canPlay {
++    return self.buttonInstall ? self.buttonInstall.enabled : self.buttonInstallItem.enabled;
++}
++
++- (BOOL)downloadingGame {
++    return self.task != nil;
++}
++
++- (void)refreshHorizonHome {
++    if ([self.topViewController isKindOfClass:HorizonVanillaHome.class] && self.topViewController.isViewLoaded) {
++        [(HorizonVanillaHome *)self.topViewController refresh];
++    }
++}
++
++- (BOOL)selectVanillaURL:(NSURL *)url {
+     if (self.task || self.presentedViewController) {
+-        showDialog(@"Vanilla", @"Finish the current task and choose the version in Horizon again.");
+-        return;
++        showDialog(@"Vanilla", @"Finish the current task and choose the version again.");
++        return NO;
+     }
+-    NSString *path = [NSBundle.mainBundle pathForResource:@"vanilla-releases" ofType:@"txt"];
+-    NSString *list = path ? [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] : nil;
+-    for (NSString *version in [list componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+-        if (!version.length || ![url.absoluteString isEqualToString:
+-                [@"horizonvanilla://play/" stringByAppendingString:version]]) continue;
+-        [self selectVanillaVersion:version];
+-        return;
++    for (NSString *version in HorizonVanillaReleases()) {
++        if ([url.absoluteString isEqualToString:[@"horizonvanilla://play/" stringByAppendingString:version]]) {
++            return [self selectVanillaVersion:version];
++        }
+     }
+     showDialog(@"Vanilla", @"This release isn't in the installed companion. Update both apps together.");
++    return NO;
+ }
+ 
+-- (void)selectVanillaVersion:(NSString *)version {
++- (BOOL)selectVanillaVersion:(NSString *)version {
+     PLProfiles *store = PLProfiles.current;
+     NSMutableDictionary *document = [store.profileDict mutableCopy];
+     NSMutableDictionary *profiles = [store.profiles mutableCopy];
+     if (!profiles || !document) {
+         showDialog(@"Vanilla", @"Couldn't read the current profiles.");
+-        return;
++        return NO;
+     }
+     NSString *folder = [@"horizon-vanilla-" stringByAppendingString:version];
+     NSString *name = [@"Vanilla " stringByAppendingString:version];
+@@ -235,21 +253,21 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+         if (![profile[@"gameDir"] isEqualToString:folder]) continue;
+         if (![profile[@"lastVersionId"] isEqualToString:version]) {
+             showDialog(@"Vanilla", @"Another version uses this folder. Check your profiles first.");
+-            return;
++            return NO;
+         }
+         name = key;
+         break;
+     }
+     if (profiles[name] && ![profiles[name][@"gameDir"] isEqualToString:folder]) {
+         showDialog(@"Vanilla", @"This name is already in use. Rename the other profile first.");
+-        return;
++        return NO;
+     }
+     NSError *error = nil;
+     NSString *directory = [store.profilePath.stringByDeletingLastPathComponent stringByAppendingPathComponent:folder];
+     if (![NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES
+                                                  attributes:nil error:&error]) {
+         showDialog(@"Vanilla", error.localizedDescription);
+-        return;
++        return NO;
+     }
+     if (!profiles[name]) {
+         profiles[name] = @{@"name": name, @"lastVersionId": version, @"gameDir": folder};
+@@ -259,9 +277,10 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+     error = saveJSONToFile(document, store.profilePath);
+     if (error) {
+         showDialog(@"Vanilla", error.localizedDescription);
+-        return;
++        return NO;
+     }
+     [self reloadProfileList];
++    return YES;
+ }
+ 
+ // Invoked by: startup, instance change event
+@@ -275,10 +294,13 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+     self.profileSelectedAt = [PLProfiles.current.profiles.allKeys indexOfObject:PLProfiles.current.selectedProfileName];
+     if (self.profileSelectedAt == -1) {
+         // This instance has no profiles?
++        self.versionTextField.text = nil;
++        [self refreshHorizonHome];
+         return;
+     }
+     [self.versionPickerView selectRow:self.profileSelectedAt inComponent:0 animated:NO];
+     [self pickerView:self.versionPickerView didSelectRow:self.profileSelectedAt inComponent:0];
++    [self refreshHorizonHome];
+ }
+ 
+ #pragma mark - Options
+@@ -339,6 +361,7 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+         self.buttonInstallItem.enabled = enabled;
+     }
+     UIApplication.sharedApplication.idleTimerDisabled = !enabled;
++    [self refreshHorizonHome];
+ }
+ 
+ - (void)launchMinecraft:(UIButton *)sender {
+@@ -349,9 +372,7 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+ 
+     if (BaseAuthenticator.current == nil) {
+         // Present the account selector if none selected
+-        UIViewController *view = [(UINavigationController *)self.splitViewController.viewControllers[0]
+-        viewControllers][0];
+-        [view performSelector:@selector(selectAccount:) withObject:sender];
++        [sidebarViewController selectAccount:sender];
+         return;
+     }
+ 
+@@ -367,13 +388,14 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+     }
+ 
+     self.task = [MinecraftResourceDownloadTask new];
++    [self refreshHorizonHome];
+     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+         __weak LauncherNavigationController *weakSelf = self;
+         self.task.handleError = ^{
+             dispatch_async(dispatch_get_main_queue(), ^{
+-                [weakSelf setInteractionEnabled:YES forDownloading:YES];
+                 weakSelf.task = nil;
+                 weakSelf.progressVC = nil;
++                [weakSelf setInteractionEnabled:YES forDownloading:YES];
+             });
+         };
+         [self.task downloadVersion:object];
+@@ -440,6 +462,7 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+ 
+     dispatch_async(dispatch_get_main_queue(), ^{
+         self.progressText.text = progress.localizedAdditionalDescription;
++        [self refreshHorizonHome];
+ 
+         if (!progress.finished) return;
+         [self.progressVC dismissModalViewControllerAnimated:NO];
+@@ -464,14 +487,15 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+     }
+     [self setInteractionEnabled:NO forDownloading:YES];
+     self.task = [MinecraftResourceDownloadTask new];
++    [self refreshHorizonHome];
+     NSDictionary *userInfo = notification.userInfo;
+     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+         __weak LauncherNavigationController *weakSelf = self;
+         self.task.handleError = ^{
+             dispatch_async(dispatch_get_main_queue(), ^{
+-                [weakSelf setInteractionEnabled:YES forDownloading:YES];
+                 weakSelf.task = nil;
+                 weakSelf.progressVC = nil;
++                [weakSelf setInteractionEnabled:YES forDownloading:YES];
+             });
+         };
+         [self.task downloadModpackFromAPI:notification.object detail:userInfo[@"detail"] atIndex:[userInfo[@"index"] unsignedLongValue]];
+diff --git a/Natives/LauncherSplitViewController.m b/Natives/LauncherSplitViewController.m
+index 2d53376b49158f4bf9efa82547c7454e6d07fcb0..9a033a6261e775cbbe91d42c1c242ab3eb32d7af 100644
+--- a/Natives/LauncherSplitViewController.m
++++ b/Natives/LauncherSplitViewController.m
+@@ -1,6 +1,6 @@
+ #import "LauncherSplitViewController.h"
+ #import "LauncherMenuViewController.h"
+-#import "LauncherProfilesViewController.h"
++#import "HorizonVanillaHome.h"
+ #import "LauncherNavigationController.h"
+ #import "LauncherPreferences.h"
+ #import "utils.h"
+@@ -23,7 +23,7 @@ extern NSMutableDictionary *prefDict;
+     self.delegate = self;
+ 
+     UINavigationController *masterVc = [[UINavigationController alloc] initWithRootViewController:[[LauncherMenuViewController alloc] init]];
+-    LauncherNavigationController *detailVc = [[LauncherNavigationController alloc] initWithRootViewController:[[LauncherProfilesViewController alloc] init]];
++    LauncherNavigationController *detailVc = [[LauncherNavigationController alloc] initWithRootViewController:[HorizonVanillaHome new]];
+     detailVc.toolbarHidden = NO;
+ 
+     self.viewControllers = @[masterVc, detailVc];
+@@ -32,6 +32,11 @@ extern NSMutableDictionary *prefDict;
+     self.maximumPrimaryColumnWidth = self.view.bounds.size.width * 0.95;
+ }
+ 
++- (UISplitViewControllerColumn)splitViewController:(UISplitViewController *)svc
++    topColumnForCollapsingToProposedTopColumn:(UISplitViewControllerColumn)proposedTopColumn {
++    return UISplitViewControllerColumnSecondary;
++}
++
+ - (void)splitViewController:(UISplitViewController *)svc willChangeToDisplayMode:(UISplitViewControllerDisplayMode)displayMode {
+     if (self.preferredDisplayMode != displayMode && self.displayMode != UISplitViewControllerDisplayModeSecondaryOnly) {
+         dispatch_async(dispatch_get_main_queue(), ^{
+diff --git a/Natives/SceneDelegate.m b/Natives/SceneDelegate.m
+index 2f10cde00ceb11c6430d18243bb57ede97c6e15f..f08e405392321fbad939dcfd3e47ac8ace1d086f 100644
+--- a/Natives/SceneDelegate.m
++++ b/Natives/SceneDelegate.m
+@@ -1,4 +1,5 @@
+ #import "SceneDelegate.h"
++#import "LauncherMenuViewController.h"
+ #import "LauncherNavigationController.h"
+ #import "LauncherSplitViewController.h"
+ #import "ios_uikit_bridge.h"
+@@ -29,9 +30,14 @@ extern UIWindow *mainWindow;
+     if (![url.scheme isEqualToString:@"horizonvanilla"]) return;
+     LauncherSplitViewController *split = (LauncherSplitViewController *)self.window.rootViewController;
+     if (![split isKindOfClass:LauncherSplitViewController.class]) return;
+-    LauncherNavigationController *navigation = (LauncherNavigationController *)split.viewControllers.lastObject;
++    LauncherNavigationController *navigation = (LauncherNavigationController *)[split viewControllerForColumn:UISplitViewControllerColumnSecondary];
+     if (![navigation isKindOfClass:LauncherNavigationController.class]) return;
+-    [navigation selectVanillaURL:url];
++    if (![navigation selectVanillaURL:url]) return;
++    UINavigationController *sidebar = (UINavigationController *)[split viewControllerForColumn:UISplitViewControllerColumnPrimary];
++    if ([sidebar isKindOfClass:UINavigationController.class]
++        && [sidebar.viewControllers.firstObject isKindOfClass:LauncherMenuViewController.class]) {
++        [(LauncherMenuViewController *)sidebar.viewControllers.firstObject showHorizonHome];
++    }
+ }
+ 
+ 

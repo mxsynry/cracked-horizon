@@ -31,6 +31,10 @@
   ],
   "ios": [
     {
+      "file": "mobile/ios/GameModesView.swift",
+      "path": "packaging/ios/Launcher/Screens/GameModesView.swift"
+    },
+    {
       "file": "mobile/shared/transfer.rs",
       "path": "crates/horizon-ios-launcher/src/mobile_library/mod.rs"
     },
@@ -49,6 +53,16 @@
     {
       "file": "mobile/shared/looks.json",
       "path": "packaging/ios/Launcher/skin-catalog.json"
+    }
+  ],
+  "vanilla-ios": [
+    {
+      "file": "mobile/vanilla/ios/HorizonVanillaHome.h",
+      "path": "Natives/HorizonVanillaHome.h"
+    },
+    {
+      "file": "mobile/vanilla/ios/HorizonVanillaHome.m",
+      "path": "Natives/HorizonVanillaHome.m"
     }
   ],
   "starling": [

@@ -1,6 +1,6 @@
 # Mobile builds and hosting sources
 
-[**launcher compile**](https://github.com/mxsynry/cracked-horizon/actions/workflows/launcher-compile.yml) packages Horizon Mobile for Android and iOS, Starling for Android and the two Amethyst Java companions. Each app has its own build information archive with source pins, patches and notices. The release includes a shared `SHA256SUMS` file.
+[**launcher compile**](https://github.com/mxsynry/cracked-horizon/actions/workflows/launcher-compile.yml) packages Horizon Mobile for Android and iOS, Starling for Android and both Java companions. Each app has its own build information archive with source pins, patches and notices. The release includes a shared `SHA256SUMS` file.
 
 ## Build just the mobile apps
 
@@ -29,21 +29,27 @@ The install ZIP contains the apps. A prepared game ZIP contains data for the nat
 In Horizon Mobile, open **Play → Game mode** on Horizon Mobile or Starling. The menu is available before the native game files are installed.
 
 - **Horizon** opens the normal native profile. **Clean Horizon** uses its own options and worlds under `clean-horizon`, skips installed mods and starts without external shader or resource packs. Native profiles share the base game files. Keep the normal profile for modded worlds. Android restarts when switching. On iOS close the app from the app switcher and reopen it after selecting a different profile. To cancel a pending switch, select the current profile again.
-- **Vanilla Java** shows a list of official releases. Selecting one opens the companion and selects a matching unmodded profile. Check the selected version and tap **Play** there. The first run may need a network connection, game files, an account and a compatible Java runtime. On iOS the Java runtime also needs JIT support. Compatibility depends on the phone, renderer and version. The release picker records the last selection.
-- If the companion is missing, choose the download button or open an installed Amethyst and select the release there yourself. Stock Amethyst and Amethyst Offline do not read the release ID. The launchers manage accounts separately. The handoff sends the release ID. Use Library to move native worlds or back up a profile.
+- **Vanilla Java** shows a list of official releases. Selecting one opens the companion and selects a matching unmodded profile. Check the selected version and tap **Play** there. The first run may need a network connection, game files, an account and a compatible Java runtime. Compatibility depends on the phone, renderer and version. The release picker records successful handoffs on iOS.
+- If the iPhone or iPad is missing the companion, install **Horizon Vanilla** from the iOS package and select the release again. The launchers manage accounts separately. The handoff sends only the release ID. Use Library to move native worlds or back up a profile.
+
+## iOS and JIT
+
+**Horizon** and **Clean Horizon** run the native Rust engine compiled into the IPA. Choose either profile for gameplay without a Java VM or JIT. Horizon Vanilla's launcher, accounts and version library also open without JIT. Use **Play Horizon without JIT** to switch to the native app.
+
+The Java companion uses OpenJDK HotSpot. HotSpot generates interpreter stubs at startup even when `-Xint` disables Java method compilation. Java Edition would need an interpreter-only iOS runtime, such as a port of OpenJDK Zero, plus compatible JNI and graphics libraries. Test that combination on a signed iPhone or iPad before using it for gameplay. [OpenJDK template interpreter](https://github.com/openjdk/jdk/blob/master/src/hotspot/share/interpreter/templateInterpreter.cpp)
 
 ### Build the Java companions separately
 
 [Vanilla Java companions](https://github.com/mxsynry/cracked-horizon/actions/workflows/vanilla-mobile.yml) runs as part of the launcher build and accepts manual builds. GitHub requires sign-in to download Actions artifacts.
 
-Both companions use the AngelAuraMC source revisions referenced by [Amethyst Offline](https://github.com/DumDum192/Amethyst-Offline/tree/d915ec3d59c4937b0a0407ca1c31d420697a7012). The iOS build includes its Mach header and linker fixes. The companions add local profile selection and a return link to Horizon Mobile. Microsoft sign-in remains available for account services.
+The companions build against the AngelAuraMC source revisions referenced by [Amethyst Offline](https://github.com/DumDum192/Amethyst-Offline/tree/d915ec3d59c4937b0a0407ca1c31d420697a7012). Horizon Vanilla for iOS builds its Play screen from [sources in this repository](../mobile/vanilla/ios), with the upstream Java runtime bridge, profile tools, and Mach header and linker fixes. Both companions offer local profiles and Microsoft sign-in.
 
 | Source | License | Build |
 | --- | --- | --- |
 | [Amethyst Android](https://github.com/AngelAuraMC/Amethyst-Android/tree/9423d6054115767b56de7ed0b83ed18fc1eba3c2) | LGPLv3 | Android SDK 37, NDK 27.3, Java 8 for runtime packaging, Java 21 and Gradle 9.6.1 for the app |
 | [Amethyst iOS](https://github.com/AngelAuraMC/Amethyst-iOS/tree/f98c4133c72d39e06ceac42b57cc4477c52105fc) | GPLv3 | macOS 26, Xcode, Java 8, GNU Make and ldid |
 
-The receiving apps accept only `horizonvanilla://play/<release>` entries from [the shared list](../mobile/vanilla/releases.txt). Each profile uses `horizon-vanilla-<release>` inside Amethyst. The picker never executes a command or starts a game from an incoming URL. To update the catalog, check each ID against [Mojang’s release manifest](https://piston-meta.mojang.com/mc/game/version_manifest_v2.json) and rebuild the launcher and companion together. The companion APK includes a Java 8 runtime built from [OpenJDK releases](https://github.com/AngelAuraMC/angelauramc-openjdk-build/releases/tag/download_jre8). The IPA includes Amethyst’s Java runtimes.
+The receiving apps accept only `horizonvanilla://play/<release>` entries from [the shared list](../mobile/vanilla/releases.txt). Each profile uses `horizon-vanilla-<release>` in the Java companion. The iOS link selects the version and returns to **Play**. Tap **Play** to start the game. To update the catalog, check each ID against [Mojang’s release manifest](https://piston-meta.mojang.com/mc/game/version_manifest_v2.json) and rebuild the launcher and companion together. The companion APK includes a Java 8 runtime built from [OpenJDK releases](https://github.com/AngelAuraMC/angelauramc-openjdk-build/releases/tag/download_jre8). The IPA includes the Java runtimes packaged by the iOS bridge.
 
 ## How mobile compares with desktop
 
@@ -87,12 +93,12 @@ The table compares the reviewed mobile branches to the upstream revision used du
 | [Horizon Android](https://github.com/GoyDevv/Horizon-Android/tree/5ad955a955f3c8ab63da3b7e0cbd26924f38e964) | — | — | Android build base. It already includes support for GPUs with four shader bind groups. |
 | [JuanLuci's Starling Android](https://github.com/JuanLuci/starling/tree/7c38f33) | 366 | 35,558 | Adapted the fallback for shader packs that load zero passes. |
 | [Starling](https://github.com/starling-client/starling/tree/f7104d9) | 927 | 4,278 | Reviewed its native mod build changes and current license. The separate Starling APK uses the earlier MIT revision listed above. |
-| [Horizon for iOS](https://github.com/Kelly-Inc/horizon-ios/tree/cd2fbebaac98c43dcaa9492e139bc787617895ff) | 348 | 2,430 | iOS build base. It already includes ProMotion support and the iOS system DNS resolver. |
+| [Horizon for iOS](https://github.com/Kelly-Inc/horizon-ios/tree/cd2fbebaac98c43dcaa9492e139bc787617895ff) | 348 | 2,430 | The native port supplies ProMotion support and the iOS system DNS resolver. The build applies the port carried here to official Horizon. |
 | [Cheezer's Horizon Mobile](https://github.com/CheezerOrg/horizon-mobile/tree/1257f1a) | 29 | 23,326 | Ported the game window's status bar and home indicator settings. |
 | [Horizon Pocket Edition](https://github.com/shopifygav222/horizon-pocket-edition-ios/tree/918e42f) | — | — | Reviewed its touch art and frame pacing. The iOS build uses its base port's touch renderer and vanilla widget art. |
 | [Horizon Duo](https://github.com/woke/horizon-duo/tree/ios-iphone-duo) | 104 | 48,263 | Reviewed as an iOS alternative. The iOS job uses the packaging and audit from Horizon for iOS. |
 
-The Android and iOS input patches also carry the desktop Toggle Sprint fix. `mobile/sources.json` records exact source revisions and links to the changes. Each build information archive records the distribution commit and includes the patches and upstream notices. [Mobile source pins](../mobile/sources.json)
+The Android and iOS input patches also carry the desktop Toggle Sprint fix. The native iOS job checks out [official Horizon](https://github.com/horizon-rust/horizon/tree/f644096b6fb423417665efbf1c46b5e53a1a6233), restores the reviewed iOS port, and verifies its Git tree before applying distribution changes. Each build information archive records the distribution commit and includes the sources, patches and notices needed to reproduce that stage. [Mobile source pins](../mobile/sources.json)
 
 Horizon Mobile Android uses its existing development package ID. Starling and the Java companion have their own IDs. Set `ANDROID_DEV_KEYSTORE_BASE64` to a persistent debug keystore with the `androiddebugkey` alias and `android` passwords to sign successive APKs with the same identity. GitHub generates a temporary identity when the secret is empty. If Android reports a signing mismatch, export a profile backup from the existing app and keep it in Files before changing installations. The iOS IPA needs signing with an Apple provisioning profile for device installation.
 
