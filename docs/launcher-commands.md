@@ -505,7 +505,7 @@ MCP: none: the player's switch.
 
 ## `horizon-launcher instance import-pack`
 
-Install a Modrinth .mrpack as its own Minecraft: Java Edition instance.
+Install a Modrinth .mrpack or a CurseForge modpack ZIP as a Java Edition instance.
 
     horizon-launcher instance import-pack <FILE>
 
