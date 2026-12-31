@@ -4,6 +4,7 @@
 - **Servers** separates joining from hosting. A host has one **Player access** control with **Verified**, **Verified + guests** and **Offline** choices. The Host screen shows which engine the chosen mode uses.
 - **Appearance → SKlauncher gallery** previews a public Xyrios skin or cape link before applying it to a Horizon profile. Public profile lookup and saved looks have their own views.
 - **New instance → Modded** and the instance editor let you pick the exact Fabric, Quilt, Forge or NeoForge build after choosing Minecraft. Each list comes from the loader's version service.
+- The downloader uses the system's trusted certificates alongside its built-in certificates for connections through school or workplace proxies.
 
 - Set up Microsoft sign-in on desktop under **Settings → Accounts** with an approved Application
   (client) ID. Desktop and native iOS builds can also receive the ID from **launcher compile**.
