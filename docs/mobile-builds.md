@@ -76,7 +76,13 @@ Enable **Gyroscope aiming** in the iOS touch settings and adjust sensitivity the
 
 Android prefers the calibrated gyroscope. It can also use a bias-corrected uncalibrated gyroscope or a rotation vector on supported devices. Neither platform can provide motion input on hardware without a compatible sensor.
 
-Horizon Mobile carries the Horizon payload handshake for compatible servers. A server can still require an authenticated account or a particular game version. Changing the launcher version does not change the network protocol.
+## Join or host a world
+
+Horizon Mobile for Android, Starling and the native iOS/iPadOS app join compatible Horizon 26.3 servers. On a Horizon host with guest access enabled, an offline profile joins as a guest. A verified Minecraft account keeps its profile. The separate Vanilla Java companion offers 26.4.1 for servers that accept that Java release.
+
+To host from a phone, open a single-player world and share it to LAN from the pause menu. Keep the game running and give players on the same network your device's local address and the port shown in the game. On iOS, allow **Local Network** access when prompted. Use the address and port directly if the world does not appear in the multiplayer list.
+
+Dedicated Horizon and HorizonX hosting runs on desktop. The phone apps host LAN worlds while the game is open. iOS can suspend the game in the background. Android can also stop the app when it is no longer in use.
 
 ## Starling for Android
 

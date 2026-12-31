@@ -14,6 +14,7 @@ pub mod custom_book;
 pub mod entity_data;
 pub mod frame;
 pub mod hash_ops;
+pub mod host_access;
 pub mod ids;
 pub mod item;
 pub mod menu_extra;

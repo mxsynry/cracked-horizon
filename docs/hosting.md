@@ -481,6 +481,17 @@ With `[proxy]` on (below), the players stay connected through it.
 
 ### Behind the server's own proxy: `[proxy]`
 
+For a Horizon Offline host that welcomes both verified Minecraft accounts and guests, keep
+`server.online_mode = true` and set `proxy.allow_guests = true`. The launcher offers this as
+**Allow guests alongside verified accounts**. Restart the server after saving. Existing whitelist
+and ban rules still apply.
+
+A verified player keeps the account UUID, skin and equipped cape. A Horizon client can request a
+nickname for chat and the player list. The server keeps the account name for permissions and saved
+progress. Guest names have separate IDs. Their appearance comes from a public Minecraft lookup by
+name when available. Anyone who can reach the host can request a guest name, so reserve account
+privileges for verified profiles. Older and Vanilla clients can still join with a verified account.
+
     [proxy]
     enabled = true
 

@@ -7,6 +7,10 @@ impl Launcher {
     /// Plays the selected instance straight into a world (`--world`) or a server (`--server`):
     /// flags every Horizon release takes.
     pub(crate) fn quick_play(&mut self, flag: &'static str, value: String) {
+        if flag == "--server" && self.is_official_server(&value) {
+            self.join_official_server(value);
+            return;
+        }
         self.quick_play = Some((flag, value));
         self.play();
         if self.starting_client.is_none() {

@@ -27,6 +27,10 @@
     {
       "file": "mobile/shared/looks.json",
       "path": "launcher/src/skins/horizon-looks.json"
+    },
+    {
+      "file": "crates/horizon-protocol/src/host_access.rs",
+      "path": "crates/horizon-protocol/src/host_access.rs"
     }
   ],
   "ios": [
@@ -53,6 +57,10 @@
     {
       "file": "mobile/shared/looks.json",
       "path": "packaging/ios/Launcher/skin-catalog.json"
+    },
+    {
+      "file": "crates/horizon-protocol/src/host_access.rs",
+      "path": "crates/horizon-protocol/src/host_access.rs"
     }
   ],
   "vanilla-ios": [
@@ -93,6 +101,10 @@
     {
       "file": "mobile/shared/looks.json",
       "path": "crates/horizon-client/src/ha_launcher/skins/horizon-looks.json"
+    },
+    {
+      "file": "crates/horizon-protocol/src/host_access.rs",
+      "path": "crates/horizon-protocol/src/host_access.rs"
     }
   ]
 }

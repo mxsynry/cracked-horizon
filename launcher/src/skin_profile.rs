@@ -6,12 +6,14 @@ use account::profile_edit::{self, Cape, Edit};
 pub(super) struct Editor {
     capes: Option<Vec<Cape>>,
     name_open: bool,
+    host_name_open: bool,
 }
 
 #[derive(Clone)]
 enum ProfileJob {
     Minecraft(Edit),
     LocalName(String),
+    HostNickname(String),
 }
 
 impl Launcher {
@@ -40,6 +42,11 @@ impl Launcher {
                 cx.background_executor()
                     .spawn(async move { profile_edit::local_name(&who, &name).map(|()| None) }),
                 "Saved your local player name.",
+            ),
+            ProfileJob::HostNickname(name) => (
+                cx.background_executor()
+                    .spawn(async move { profile_edit::host_nickname(&who, &name).map(|()| None) }),
+                "Saved your Horizon host nickname.",
             ),
         };
         cx.spawn(async move |this, cx| {
@@ -287,7 +294,9 @@ impl Launcher {
                             Kind::Ghost,
                             &t,
                         )
-                        .on_click(|_, _, cx| cx.open_url("https://social.xbox.com/changegamertag")),
+                        .on_click(|_, _, cx| {
+                            cx.open_url(horizon_addresses::XBOX_GAMERTAG_SETTINGS)
+                        }),
                     );
             }
             section = section
@@ -297,6 +306,58 @@ impl Launcher {
                     "This changes your Minecraft: Java Edition profile name on Minecraft.net."
                 })))
                 .child(controls);
+        }
+        if !local {
+            let host_name_open = self
+                .skin
+                .as_ref()
+                .is_some_and(|panel| panel.profile.host_name_open);
+            let saved = self.accounts.host_nicknames.get(&account.uuid).cloned();
+            let current = saved.clone().unwrap_or_default();
+            section = section.child(
+                div().flex().child(
+                    button(
+                        "host-nickname-toggle",
+                        "Host nickname · Experimental",
+                        Kind::Ghost,
+                        &t,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            if let Some(panel) = &mut this.skin {
+                                panel.profile.host_name_open = !panel.profile.host_name_open;
+                                if panel.profile.host_name_open {
+                                    this.servers
+                                        .text(Field::AccountHostNickname)
+                                        .set(current.clone());
+                                }
+                            }
+                            cx.notify();
+                        },
+                    )),
+                ),
+            );
+            if host_name_open {
+                let uuid = account.uuid.clone();
+                let save = button("host-nickname-save", "Save nickname", Kind::Secondary, &t);
+                let save = if busy {
+                    disabled(save)
+                } else {
+                    save.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        let name = this.servers.value(Field::AccountHostNickname).to_owned();
+                        this.profile_job(uuid.clone(), ProfileJob::HostNickname(name), cx);
+                    }))
+                };
+                section = section
+                    .child(text(theme::CAPTION).text_color(t.muted).child(tr(
+                        "Shown in chat and the player list on Horizon hosts that allow guests. Your Minecraft account and its skin and cape are kept. Leave it blank to use your Minecraft name.",
+                    )))
+                    .child(div().flex().flex_wrap().items_center().gap(px(6.))
+                        .child(self.field(Field::AccountHostNickname, "Nickname", 205., cx))
+                        .child(save));
+            } else if let Some(name) = saved {
+                section = section.child(text(theme::CAPTION).text_color(t.muted).child(name));
+            }
         }
         if busy {
             section = section.child(

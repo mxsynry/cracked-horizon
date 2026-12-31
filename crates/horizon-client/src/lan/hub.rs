@@ -672,7 +672,7 @@ impl Hub {
     /// A nickname (`nicknames`) takes the name's place in the text; the
     /// hover, the suggested `/tell` and the insertion keep the real name.
     pub fn player_display_name(&self, uuid: u128, name: &str) -> Tag {
-        let shown = self.nicknames.get(&uuid).map_or(name, String::as_str);
+        let shown = self.nickname(uuid).unwrap_or(name);
         let team = self.teams.iter().find(|t| t.players.contains(name));
         if team.is_none() && shown == name {
             return display_name(&self.loop_context, uuid, name);
@@ -1780,7 +1780,14 @@ impl Hub {
         self.list_names
             .get(&uuid)
             .cloned()
-            .or_else(|| self.nicknames.get(&uuid).map(crate::text::Text::literal))
+            .or_else(|| self.nickname(uuid).map(crate::text::Text::literal))
+    }
+
+    fn nickname(&self, uuid: u128) -> Option<&str> {
+        self.nicknames.get(&uuid).map(String::as_str).or_else(|| {
+            let i = self.guests.uuid_index(uuid)?;
+            self.guests[i].host_nickname.as_deref()
+        })
     }
     fn tab_list_name(&self, uuid: u128, name: &str) -> Option<Tag> {
         let mut display_name = self.tab_list_base(uuid);
@@ -1804,13 +1811,40 @@ impl Hub {
 
     // ---- joining -------------------------------------------------------
 
-    fn admit(&mut self, j: super::Joined, ctx: &mut TickCtx) -> u32 {
+    fn admit(&mut self, mut j: super::Joined, ctx: &mut TickCtx) -> u32 {
         // The game's ids are taken by incrementing first: the current value
         // is the last id in use (the host's own, right after opening to LAN).
         *ctx.next_entity += 1;
         let entity_id = *ctx.next_entity as i32;
         let conn = j.conn;
+        let mut host_name = None;
+        let mut verified_by_proxy = false;
+        if cfg!(feature = "horizon-extras")
+            && self.lan.shared.config.online.is_none()
+            && self.lan.shared.config.forwarding_secret.is_some()
+        {
+            j.properties.retain(|property| {
+                if property.name == horizon_protocol::host_access::VERIFIED_PROPERTY {
+                    verified_by_proxy = property.value == "true";
+                    return false;
+                }
+                if property.name != horizon_protocol::host_access::NICKNAME_PROPERTY {
+                    return true;
+                }
+                if property.value.len() <= 24
+                    && property
+                        .value
+                        .bytes()
+                        .all(|c| c.is_ascii_graphic() || c == b' ')
+                {
+                    host_name = Some(property.value.clone());
+                }
+                false
+            });
+        }
         let mut guest = Guest::new(j, entity_id, ctx.spawn, self.config.view_distance);
+        guest.host_nickname = host_name;
+        guest.verified_by_proxy = verified_by_proxy;
         self.bind_raw_player(&guest, entity_id);
         guest.last_action_tick = self.ticks;
         guest.game_mode = self.config.default_game_mode;
@@ -1886,7 +1920,7 @@ impl Hub {
             limited_crafting: self.limited_crafting,
             spawn: self.spawn_info(i, 0, ctx.sea_level),
             // MinecraftServer.usesAuthentication, enforceSecureProfile.
-            online_mode: self.lan.shared.config.online.is_some(),
+            online_mode: self.lan.shared.config.online.is_some() || g.verified_by_proxy,
             enforces_secure_chat: self.enforces_secure_chat(),
         }));
         g.send(&C::ChangeDifficulty(play::ChangeDifficulty {

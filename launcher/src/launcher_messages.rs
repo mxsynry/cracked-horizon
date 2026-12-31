@@ -176,6 +176,7 @@ impl Launcher {
                     self.installing = Some((tag, p));
                 }
                 Msg::Installed(tag, result) => {
+                    let success = result.is_ok();
                     self.installing = None;
                     self.bar = (0., 0.);
                     self.installed = backend::installed();
@@ -269,10 +270,11 @@ impl Launcher {
                             // once: this build isn't offered again until the list is read
                             // from the network, not from a kept copy.
                             self.stable_failed = stable.or(self.stable_failed.take());
-                            self.install_error = Some((tag, e));
+                            self.install_error = Some((tag.clone(), e));
                         }
                     }
                     self.start_next_install();
+                    self.finish_official_install(&tag, success);
                     // After the selection and the queued install: a build waiting for this
                     // install sees both.
                     self.native_look_again(None, None);
@@ -487,6 +489,11 @@ impl Launcher {
                             // else is starting; one it failed for cannot.
                             if error.is_some() {
                                 self.play_when_prepared = None;
+                                if self.quick_play.as_ref().is_some_and(|(flag, address)| {
+                                    *flag == "--server" && self.is_official_server(address)
+                                }) {
+                                    self.quick_play = None;
+                                }
                             }
                             if let (None, Some(started)) = (&error, self.prepare_started.take()) {
                                 self.perf.record_since("launcher.prepare_ms", started);

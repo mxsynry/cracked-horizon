@@ -413,7 +413,7 @@ impl Launcher {
             &t,
         );
         // Offline accounts may join servers that accept offline-mode players.
-        let join = if self.can_join_selected() {
+        let join = if self.can_join_address(&ip) {
             join.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.quick_play("--server", ip.clone());
                 cx.notify();

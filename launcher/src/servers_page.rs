@@ -61,6 +61,7 @@ pub(super) enum Field {
     MicrosoftClientId,
     SkinUsername,
     AccountPlayerName,
+    AccountHostNickname,
     FriendName,
     FriendAddress,
     Motd,
@@ -804,8 +805,14 @@ impl Launcher {
 
     /// Queues a setting for `horizon-server config set`; they go one batch at a time.
     fn set_setting(&mut self, key: &str, value: String) {
-        self.servers.queued.retain(|(k, _)| k != key);
-        self.servers.queued.push((key.to_string(), value));
+        self.set_settings([(key, value)]);
+    }
+
+    fn set_settings<const N: usize>(&mut self, settings: [(&str, String); N]) {
+        for (key, value) in settings {
+            self.servers.queued.retain(|(k, _)| k != key);
+            self.servers.queued.push((key.to_string(), value));
+        }
         self.servers.note = None;
         if !self.servers.applying {
             self.apply_settings();
@@ -1349,6 +1356,7 @@ impl Launcher {
             | Field::WardrobeSearch
             | Field::SkinUsername
             | Field::AccountPlayerName
+            | Field::AccountHostNickname
             | Field::JavaArgs
             | Field::JavaHome
             | Field::JavaAuthServer
@@ -2621,9 +2629,30 @@ impl Launcher {
             .setting("server", "online_mode")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let guests = self
+            .servers
+            .setting("proxy", "allow_guests")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let offline_switch = switch("offline-mode", !accounts, &t)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.set_setting("server.online_mode", (!accounts).to_string());
+                if guests {
+                    this.set_settings([
+                        ("proxy.allow_guests", false.to_string()),
+                        ("server.online_mode", (!accounts).to_string()),
+                    ]);
+                } else {
+                    this.set_setting("server.online_mode", (!accounts).to_string());
+                }
+                cx.notify();
+            }))
+            .into_any_element();
+        let guest_switch = switch("guest-access", guests, &t)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.set_settings([
+                    ("server.online_mode", true.to_string()),
+                    ("proxy.allow_guests", (!guests).to_string()),
+                ]);
                 cx.notify();
             }))
             .into_any_element();
@@ -2705,7 +2734,9 @@ impl Launcher {
             )
             .child(self.setting_row(
                 "Allow offline players",
-                if accounts {
+                if guests {
+                    format!("{} {later}", tr("Turning this on switches the whole server to offline play."))
+                } else if accounts {
                     format!(
                         "{} {later}",
                         tr("Players need a valid Minecraft session to join.")
@@ -2717,6 +2748,11 @@ impl Launcher {
                     )
                 },
                 offline_switch,
+            ))
+            .child(self.setting_row(
+                "Allow guests alongside verified accounts",
+                format!("{} {later}", tr("Players with a Minecraft session keep their account. Horizon guests get their own player identity.")),
+                guest_switch,
             ))
             .child(self.background_row(cx))
             .child(self.delete_server_section(status, cx));

@@ -27,8 +27,7 @@ pub const NOT_CONFIGURED: &str =
     "Set up Microsoft sign-in in Settings → Accounts. You can still play offline.";
 pub const CLIENT_ID_FORMAT: &str = "Enter a valid Microsoft Application (client) ID.";
 /// What an authenticated session request says when no account owns Minecraft.
-pub const NEEDS_OWNER: &str =
-    "Sign in with a Microsoft account that owns Minecraft: Java Edition for authenticated online play";
+pub const NEEDS_OWNER: &str = "Sign in with a Microsoft account that owns Minecraft: Java Edition for authenticated online play";
 const DOES_NOT_OWN: &str = "This account doesn't own Minecraft: Java Edition.";
 const OTHER_PROFILE: &str =
     "The Microsoft account now has another Minecraft profile. Sign in again.";
@@ -135,7 +134,7 @@ impl Endpoints {
             microsoft,
             xbox_user: "https://user.auth.xboxlive.com/user/authenticate".into(),
             xsts: "https://xsts.auth.xboxlive.com/xsts/authorize".into(),
-            xbox_profile: "https://profile.xboxlive.com".into(),
+            xbox_profile: horizon_addresses::XBOX_PROFILE.into(),
             minecraft: "https://api.minecraftservices.com".into(),
         }
     }
@@ -806,7 +805,12 @@ fn clean_gamertag(tag: String) -> Option<String> {
 }
 
 fn xbox_gamertag(ep: &Endpoints, mc: &Minecraft) -> Option<String> {
-    let ticket = xbox_ticket(ep, &mc.xbox_user_token, "http://xboxlive.com").ok()?;
+    let ticket = xbox_ticket(
+        ep,
+        &mc.xbox_user_token,
+        horizon_addresses::XBOX_PROFILE_RELYING_PARTY,
+    )
+    .ok()?;
     if let Some(tag) = ticket.gamertag.clone() {
         return Some(tag);
     }
@@ -2361,6 +2365,8 @@ pub struct Accounts {
     /// Local skin and cape choices, by lowercase offline name or signed-in account UUID.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub looks: std::collections::BTreeMap<String, crate::skins::Look>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub host_nicknames: std::collections::BTreeMap<String, String>,
 }
 
 /// Who plays, as the quick switch lists them.
@@ -2785,6 +2791,12 @@ impl Accounts {
                         &account.uuid,
                         &self.look(&account.uuid),
                     );
+                    if let Some(name) = self.host_nicknames.get(&account.uuid) {
+                        appearance.push((
+                            horizon_platform::protocol::host_access::NICKNAME_ENV,
+                            format!("{}:{name}", account.uuid),
+                        ));
+                    }
                     if appearance
                         .iter()
                         .any(|(key, _)| *key == crate::skins::SKIN_ENV)
@@ -2869,6 +2881,7 @@ impl Accounts {
         let _operation = session::lock(store)?;
         store.delete(uuid)?;
         self.accounts.retain(|a| a.uuid != uuid);
+        self.host_nicknames.remove(uuid);
         if self.selected.as_deref() == Some(uuid) {
             self.selected = None;
         }

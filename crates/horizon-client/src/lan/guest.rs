@@ -260,6 +260,8 @@ pub struct Guest {
     pub sent_sidebar_claims_slot: bool,
     pub uuid: u128,
     pub name: String,
+    pub(super) host_nickname: Option<String>,
+    pub(super) verified_by_proxy: bool,
     /// The properties the player logged in with (`ServerPlayer.getGameProfile`).
     pub properties: Vec<horizon_protocol::packets::login::Property>,
     /// The properties a native mod set (`player_set_profile_property`): overrides by name over the login
@@ -877,6 +879,8 @@ impl Guest {
             sent_sidebar_claims_slot: false,
             uuid: j.uuid,
             name: j.name,
+            host_nickname: None,
+            verified_by_proxy: false,
             properties: j.properties,
             profile_overrides: Vec::new(),
             entity_id,

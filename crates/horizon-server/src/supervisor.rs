@@ -172,7 +172,7 @@ fn prepare_world(shared: &Arc<Shared>, dir: &Path, config: &Config) -> Result<()
 /// `[proxy]` on: starts its listener on the public port and says which port the game listens on, behind it.
 /// With it off, a `forwarding.secret` the proxy left is removed (the game would refuse everyone else with it).
 fn start_proxy(shared: &Arc<Shared>, dir: &Path, config: &Config) -> Result<Option<u16>, String> {
-    if !config.proxy.enabled {
+    if !config.proxy.active() {
         crate::proxy::remove_own_secret(dir);
         return Ok(None);
     }

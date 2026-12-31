@@ -28,6 +28,7 @@ pub(super) struct Multiplayer {
     pub(super) error: Option<String>,
     /// What each address answered to the status ping, asked once per list.
     pub(super) reach: HashMap<String, Reach>,
+    official_join: Option<(String, String)>,
 }
 
 /// A saved server as its status ping found it.
@@ -54,6 +55,88 @@ impl Multiplayer {
 }
 
 impl Launcher {
+    pub(super) fn is_official_server(&self, address: &str) -> bool {
+        !self.links.official_server.is_empty()
+            && server_list::same_address(address, &self.links.official_server)
+    }
+
+    pub(super) fn can_join_address(&self, address: &str) -> bool {
+        if self.is_official_server(address) {
+            self.multiplayer.official_join.is_none()
+                && self.client.is_none()
+                && self.starting_client.is_none()
+                && !self.preparing
+                && !self.pre_launch_stoppable()
+        } else {
+            self.can_join_selected()
+        }
+    }
+
+    pub(super) fn join_official_server(&mut self, address: String) {
+        if !self.can_join_address(&address) || self.play_blocked_by_migration() {
+            return;
+        }
+        if !self.accounts.has_player() {
+            self.client_error = Some(tr("Add a player in Accounts first.").into());
+            self.go(Page::Settings);
+            return;
+        }
+        let release = match &self.releases {
+            Load::Ready(releases) => backend::latest(releases).cloned(),
+            _ => None,
+        };
+        let Some(release) = release else {
+            self.client_error = Some(tr("The official Horizon build list is unavailable. Try joining again after it loads.").into());
+            return;
+        };
+        self.client_error = None;
+        let tag = release.tag.clone();
+        self.multiplayer.official_join = Some((tag.clone(), address));
+        if backend::is_installed(&tag) {
+            self.finish_official_install(&tag, true);
+        } else {
+            self.install_for_instance(release);
+            if backend::is_installed(&tag) && self.installing.is_none() {
+                self.finish_official_install(&tag, true);
+            }
+        }
+    }
+
+    pub(super) fn finish_official_install(&mut self, tag: &str, success: bool) {
+        let Some((_, address)) = self
+            .multiplayer
+            .official_join
+            .take_if(|(waiting, _)| waiting == tag)
+        else {
+            return;
+        };
+        if !success {
+            self.client_error =
+                Some(tr("The official Horizon build could not be installed.").into());
+            return;
+        }
+        let instance = match official_instance(tag) {
+            Ok(instance) => instance,
+            Err(error) => {
+                self.client_error = Some(error);
+                return;
+            }
+        };
+        self.reload_instances();
+        self.quick_play = Some(("--server", address));
+        if self.can_start(tag) {
+            self.starting_pack = None;
+            self.start_client(tag.to_owned(), Some(instance.id));
+        } else if self.prepare_version(tag.to_owned(), backend::MinecraftFrom::Install) {
+            self.play_when_prepared = Some((tag.to_owned(), instance.id));
+        } else {
+            self.quick_play = None;
+            self.client_error = Some(
+                tr("Wait for the game to finish starting or installing, then join again.").into(),
+            );
+        }
+    }
+
     /// Asks each listed server for its players once, as the game's Multiplayer list does when it
     /// opens; the rows show the answer (the mockup's dot and "3 of 10" or "Offline").
     pub(super) fn ping_servers(&mut self, cx: &mut Context<Self>) {
@@ -306,7 +389,7 @@ impl Launcher {
                 );
         } else {
             let ip = server.ip.clone();
-            let busy = !self.can_join_selected();
+            let busy = !self.can_join_address(&ip);
             let join = button(
                 SharedString::from(format!("server-join-{i}")),
                 "Join",
@@ -364,4 +447,38 @@ impl Launcher {
             )
             .child(actions)
     }
+}
+
+fn official_instance(tag: &str) -> Result<instances::Instance, String> {
+    const MARKER: &str = ".official-server";
+    let all = instances::list();
+    if let Some(instance) = all.iter().find(|instance| {
+        instance.kind == instances::Kind::Own
+            && instance.java.is_none()
+            && instance.work.join(MARKER).is_file()
+    }) {
+        return instances::pin_installed_version(&instance.id, Some(tag));
+    }
+    let name = (1..)
+        .map(|i| {
+            if i == 1 {
+                tr("Horizon Official").to_owned()
+            } else {
+                trf("Horizon Official {number}", &[("number", &i.to_string())])
+            }
+        })
+        .find(|name| {
+            all.iter()
+                .all(|instance| !instance.name.eq_ignore_ascii_case(name))
+        })
+        .expect("a finite instance list has an unused name");
+    let instance = instances::create_with_installation(
+        &name,
+        None,
+        Some(tag.to_owned()),
+        instances::Channel::Nightly,
+        None,
+    )?;
+    std::fs::write(instance.work.join(MARKER), []).map_err(|e| e.to_string())?;
+    Ok(instance)
 }

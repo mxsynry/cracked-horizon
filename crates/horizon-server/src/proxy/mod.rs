@@ -49,6 +49,7 @@ pub struct Inner {
     /// The threshold the proxy compresses its clients' connections with.
     pub compression: i32,
     keys: Option<auth::Keys>,
+    allow_guests: bool,
     status_enabled: bool,
     /// What the game is doing for the players: see [`Gate`].
     gate: Mutex<GameGate>,
@@ -185,6 +186,7 @@ pub fn start(
         secret,
         compression: compression_threshold(config, dir),
         keys,
+        allow_guests: config.proxy.allow_guests,
         status_enabled: !config
             .effective_property(dir, "enable-status")
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("false")),
@@ -545,7 +547,25 @@ fn serve_login(
     if !auth::valid_name(&name) {
         return Err(format!("{name:?} is not a player name"));
     }
-    match auth::profile(&mut c, inner.keys.as_ref(), &name)? {
+    let offer = if inner.allow_guests {
+        auth::offer_guest_access(&mut c)?
+    } else {
+        None
+    };
+    let choice = offer
+        .as_deref()
+        .map(|bytes| {
+            horizon_platform::protocol::host_access::Choice::decode(bytes)
+                .ok_or("Invalid Horizon host access response")
+        })
+        .transpose()?;
+    match auth::profile(
+        &mut c,
+        inner.keys.as_ref(),
+        &name,
+        choice,
+        inner.allow_guests,
+    )? {
         Ok(who) => {
             session::run(inner, c, who, peer, intent, deadline);
             Ok(())

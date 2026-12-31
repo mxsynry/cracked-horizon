@@ -1347,6 +1347,7 @@ fn run(
         .encode(),
     )
     .map_err(e)?;
+    let mut guest_access = false;
     let profile = loop {
         let (id, payload) = c.recv().map_err(e)?;
         match login::Clientbound::decode(id, &payload).map_err(e)? {
@@ -1373,9 +1374,13 @@ fn run(
                     && let Some(account) = auth
                 {
                     let hash = server_hash(&hello.server_id, &secret, &hello.public_key);
-                    let joined = crate::auth::join_server(account, &hash)
-                        .map_err(|error| Reason::login_failure(error, lang));
-                    finish_account_join(lan, joined)?;
+                    match crate::auth::join_server(account, &hash) {
+                        Err(crate::auth::JoinError::InvalidSession) if guest_access => {}
+                        joined => finish_account_join(
+                            lan,
+                            joined.map_err(|error| Reason::login_failure(error, lang)),
+                        )?,
+                    }
                 }
                 status(send, &tr(lang, "connect.encrypting"));
                 c.send(
@@ -1389,10 +1394,32 @@ fn run(
                 c.enable_encryption(&secret);
             }
             login::Clientbound::CustomQuery(q) => {
+                use horizon_protocol::host_access;
+                let payload = if cfg!(feature = "horizon-extras")
+                    && q.channel == host_access::CHANNEL
+                    && q.data == host_access::OFFER
+                {
+                    guest_access = true;
+                    let saved = std::env::var(host_access::NICKNAME_ENV).unwrap_or_default();
+                    let nickname = saved.split_once(':').and_then(|(uuid, nickname)| {
+                        let uuid = u128::from_str_radix(uuid, 16).ok()?;
+                        auth.filter(|account| account.uuid == uuid)
+                            .map(|_| nickname)
+                    });
+                    Some(
+                        host_access::Choice {
+                            guest: auth.is_none(),
+                            nickname,
+                        }
+                        .encode(),
+                    )
+                } else {
+                    None
+                };
                 c.send(
                     &login::Serverbound::CustomQueryAnswer(login::CustomQueryAnswer {
                         transaction: q.transaction,
-                        payload: None,
+                        payload,
                     })
                     .encode(),
                 )

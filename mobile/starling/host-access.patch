@@ -1,0 +1,55 @@
+diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
+index 2c2500d..69d62df 100644
+--- a/crates/horizon-client/src/net.rs
++++ b/crates/horizon-client/src/net.rs
+@@ -1463,6 +1463,7 @@ fn login_once(
+     )
+     .map_err(e)?;
+     let mut rate_limited: Option<crate::auth::JoinError> = None;
++    let mut guest_access = false;
+     let profile = loop {
+         let (id, payload) = c.recv().map_err(e)?;
+         match login::Clientbound::decode(id, &payload).map_err(e)? {
+@@ -1502,6 +1503,7 @@ fn login_once(
+                         }
+                         match crate::auth::join_server(account, &hash) {
+                             Ok(()) => break,
++                            Err(crate::auth::JoinError::InvalidSession) if guest_access => break,
+                             Err(error) => {
+                                 let retry_after = error.retry_after();
+                                 if matches!(error, crate::auth::JoinError::RateLimited { .. })
+@@ -1546,10 +1548,21 @@ fn login_once(
+                 c.enable_encryption(&secret);
+             }
+             login::Clientbound::CustomQuery(q) => {
++                use horizon_protocol::host_access;
++                let payload = if q.channel == host_access::CHANNEL && q.data == host_access::OFFER {
++                    guest_access = true;
++                    let choice = host_access::Choice {
++                        guest: auth.is_none(),
++                        nickname: None,
++                    };
++                    Some(choice.encode())
++                } else {
++                    None
++                };
+                 c.send(
+                     &login::Serverbound::CustomQueryAnswer(login::CustomQueryAnswer {
+                         transaction: q.transaction,
+-                        payload: None,
++                        payload,
+                     })
+                     .encode(),
+                 )
+diff --git a/crates/horizon-protocol/src/lib.rs b/crates/horizon-protocol/src/lib.rs
+index f11d59c..627db1c 100644
+--- a/crates/horizon-protocol/src/lib.rs
++++ b/crates/horizon-protocol/src/lib.rs
+@@ -16,6 +16,7 @@ pub mod fixture;
+ pub mod frame;
+ pub mod general_entity;
+ pub mod hash_ops;
++pub mod host_access;
+ pub mod ids;
+ pub mod item;
+ pub mod map_custom_data;

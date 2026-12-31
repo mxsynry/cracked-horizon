@@ -17,6 +17,7 @@ use std::{
 /// controllers, so it needs neither ALSA nor udev on Linux; `horizon-server-linux-x86_64.tar.gz` holds it),
 /// else the full game.
 const PROGRAMS: [&str; 2] = ["horizon-engine", "horizon-client"];
+pub const BUNDLED_HOST_MARKER: &str = "HORIZON-OFFLINE-HOST";
 
 fn exe(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
@@ -44,6 +45,16 @@ fn program_near(
     install: Option<&Install>,
     executable: Option<&Path>,
 ) -> Result<PathBuf, String> {
+    if config.proxy.allow_guests
+        && let Some(folder) = executable.and_then(Path::parent)
+        && folder.join(BUNDLED_HOST_MARKER).is_file()
+    {
+        let engine = folder.join(exe("horizon-client"));
+        return engine.is_file().then_some(engine).ok_or_else(|| {
+            "The launcher’s Horizon hosting engine is missing. Reinstall the launcher package."
+                .into()
+        });
+    }
     if !config.engine.path.is_empty() {
         let path = dir.join(&config.engine.path);
         return path

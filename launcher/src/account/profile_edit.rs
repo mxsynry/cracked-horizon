@@ -55,6 +55,30 @@ pub fn local_name(uuid: &str, name: &str) -> Result<(), String> {
     accounts.save()
 }
 
+pub fn host_nickname(uuid: &str, name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if !name.is_empty() && !valid_offline_name(name) {
+        return Err("Use 3–16 letters, digits or underscores for the nickname.".into());
+    }
+    let _operation = session::lock(store())?;
+    let mut accounts = Accounts::load();
+    if !accounts
+        .accounts
+        .iter()
+        .any(|account| account.uuid == uuid && !account.is_local_microsoft())
+    {
+        return Err("Choose a signed-in Minecraft: Java Edition profile.".into());
+    }
+    if name.is_empty() {
+        accounts.host_nicknames.remove(uuid);
+    } else {
+        accounts
+            .host_nicknames
+            .insert(uuid.to_owned(), name.to_owned());
+    }
+    accounts.save()
+}
+
 pub(super) fn apply_at(
     ep: &Endpoints,
     client: Option<&str>,

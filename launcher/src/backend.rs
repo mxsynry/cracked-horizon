@@ -3387,9 +3387,17 @@ fn strip_launcher_render_env(cmd: &mut Command) {
 }
 
 pub fn client_command(tag: &str) -> Command {
+    client_command_at(tag, client_program(tag))
+}
+
+pub fn official_client_command(tag: &str) -> Command {
+    client_command_at(tag, installed_client_program(tag))
+}
+
+fn client_command_at(tag: &str, program: PathBuf) -> Command {
     let home = game_home();
     let _ = fs::create_dir_all(&home);
-    let mut cmd = Command::new(client_program(tag));
+    let mut cmd = Command::new(program);
     if crate::developer_install::uses_developer(tag) {
         cmd.env("HORIZON_TELEMETRY_URL", "off");
     }
@@ -3455,10 +3463,11 @@ fn standard_release(tag: &str) -> bool {
 /// The game's program: on macOS the one inside the version's Horizon.app, so the Dock and Cmd+Tab
 /// show Horizon's name and icon (game_app.rs); the bare binary elsewhere, or if that fails.
 pub(crate) fn client_program(tag: &str) -> PathBuf {
+    bundled_client(tag).unwrap_or_else(|| installed_client_program(tag))
+}
+
+fn installed_client_program(tag: &str) -> PathBuf {
     let dir = version_dir(tag);
-    if let Some(path) = bundled_client(tag) {
-        return path;
-    }
     #[cfg(target_os = "macos")]
     match crate::game_app::ensure(&dir) {
         Ok(program) => return program,
@@ -5216,11 +5225,15 @@ mod tests {
             url
         }
 
-        let remote = serving(&["HTTP/1.1 302 Found\r\nLocation: http://evil.example/x.jar\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"]);
+        let remote = serving(&[
+            "HTTP/1.1 302 Found\r\nLocation: http://evil.example/x.jar\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ]);
         let error = get_bytes(&remote).unwrap_err();
         assert!(error.contains("HTTPS"), "{error}");
 
-        let local = serving(&["HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"]);
+        let local = serving(&[
+            "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ]);
         assert_eq!(get_bytes(&local).unwrap(), b"body");
     }
 

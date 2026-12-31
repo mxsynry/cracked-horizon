@@ -194,6 +194,14 @@ fn serve(stream: TcpStream, seen: &Mutex<Seen>, secret: &[u8]) -> Result<(), wir
 
 /// A client's whole join through the proxy at `port`, up to the game's Login packet; the connection is kept.
 pub fn join(port: u16, name: &str, said: &[(i32, Vec<u8>)]) -> Connection {
+    let mut c = login_hello(port, name);
+    let profile = finish_login(&mut c);
+    assert_eq!(profile.name, name);
+    finish_configuration(&mut c, said);
+    c
+}
+
+fn login_hello(port: u16, name: &str) -> Connection {
     let mut c = Connection::connect("127.0.0.1", port, Duration::from_secs(5)).unwrap();
     c.reader
         .set_read_timeout(Some(Duration::from_secs(10)))
@@ -216,17 +224,21 @@ pub fn join(port: u16, name: &str, said: &[(i32, Vec<u8>)]) -> Connection {
         .encode(),
     )
     .unwrap();
+    c
+}
+
+fn finish_login(c: &mut Connection) -> login::GameProfile {
     loop {
         let (id, payload) = c.recv().unwrap();
         match login::Clientbound::decode(id, &payload).unwrap() {
             login::Clientbound::Compression(t) => c.set_compression(t.threshold),
-            login::Clientbound::LoginFinished(done) => {
-                assert_eq!(done.profile.name, name);
-                break;
-            }
+            login::Clientbound::LoginFinished(done) => return done.profile,
             other => panic!("{other:?}"),
         }
     }
+}
+
+fn finish_configuration(c: &mut Connection, said: &[(i32, Vec<u8>)]) {
     c.send(&login::Serverbound::LoginAcknowledged(wire::Empty).encode())
         .unwrap();
     for (id, payload) in said {
@@ -249,7 +261,6 @@ pub fn join(port: u16, name: &str, said: &[(i32, Vec<u8>)]) -> Connection {
         (id, payload.as_slice()),
         (ids::play::clientbound::LOGIN, &b"login"[..])
     );
-    c
 }
 
 pub fn free_port() -> u16 {
@@ -313,6 +324,79 @@ fn a_player_joins_chats_and_the_game_sees_who_they_are() {
         == ids::configuration::serverbound::CLIENT_INFORMATION
         && p == &[1, 2, 3]));
     assert_eq!(seen.play.last().unwrap(), &(ECHO, b"hello".to_vec()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_explicit_guest_joins_the_same_host_as_a_separate_player() {
+    use horizon_platform::protocol::{host_access, rsa::RsaPublicKey};
+    let dir = temp_dir("guest-access");
+    let secret = super::secret(&dir).unwrap();
+    let game = FakeGame::start(&secret);
+    let mut config = Config::default();
+    config.proxy.allow_guests = true;
+    config.server.bind = "127.0.0.1".into();
+    config.server.port = free_port();
+    config.proxy.game_port = game.port;
+    let proxy = start(&dir, &config, |_, _| {}).unwrap();
+    proxy.game_up();
+
+    // A short offline test name needs no public skin lookup.
+    for guest in [false, true] {
+        let mut c = login_hello(config.server.port, "R");
+        let (id, body) = c.recv().unwrap();
+        let login::Clientbound::CustomQuery(query) = login::Clientbound::decode(id, &body).unwrap()
+        else {
+            panic!("expected the host's offer");
+        };
+        assert_eq!(query.channel, host_access::CHANNEL);
+        assert_eq!(query.data, host_access::OFFER);
+        c.send(
+            &login::Serverbound::CustomQueryAnswer(login::CustomQueryAnswer {
+                transaction: query.transaction,
+                payload: guest.then(|| {
+                    host_access::Choice {
+                        guest: true,
+                        nickname: None,
+                    }
+                    .encode()
+                }),
+            })
+            .encode(),
+        )
+        .unwrap();
+        let (id, body) = c.recv().unwrap();
+        let login::Clientbound::Hello(challenge) = login::Clientbound::decode(id, &body).unwrap()
+        else {
+            panic!("expected encryption for both guest and verified requests");
+        };
+        assert_eq!(challenge.should_authenticate, !guest);
+        if !guest {
+            continue;
+        }
+        let key = RsaPublicKey::from_der(&challenge.public_key).unwrap();
+        let session_key = [7; 16];
+        c.send(
+            &login::Serverbound::Key(login::Key {
+                key: key.encrypt(&session_key).unwrap(),
+                challenge: key.encrypt(&challenge.challenge).unwrap(),
+            })
+            .encode(),
+        )
+        .unwrap();
+        c.enable_encryption(&session_key);
+        let profile = finish_login(&mut c);
+        assert_ne!(profile.uuid, wire::offline_uuid("R"));
+        assert!(profile.name.starts_with('~'));
+        assert!(
+            profile
+                .properties
+                .iter()
+                .any(|p| { p.name == host_access::NICKNAME_PROPERTY && p.value == "R (guest)" })
+        );
+        finish_configuration(&mut c, &[]);
+        assert_eq!(game.seen.lock().unwrap().logins[0].1, profile.uuid);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

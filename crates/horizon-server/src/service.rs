@@ -36,6 +36,15 @@ pub fn name(dir: &Path) -> String {
 /// running the current version after an update), else this program, through the installer's `current`
 /// link when it runs from an installed release.
 fn program() -> Result<PathBuf, String> {
+    let executable = std::env::current_exe();
+    if let Ok(exe) = &executable
+        && exe.parent().is_some_and(|dir| {
+            dir.join(horizon_server_launch::BUNDLED_HOST_MARKER)
+                .is_file()
+        })
+    {
+        return Ok(exe.clone());
+    }
     let on_path = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
         .unwrap_or_default()
@@ -44,7 +53,7 @@ fn program() -> Result<PathBuf, String> {
         .find(|p| p.is_file());
     match on_path {
         Some(path) => Ok(path),
-        None => std::env::current_exe()
+        None => executable
             .map(|exe| through_current(&exe))
             .map_err(|e| e.to_string()),
     }

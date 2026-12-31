@@ -35,6 +35,12 @@
         "from": [
           "Horizon Offline mobile library, profile and launcher integration"
         ]
+      },
+      {
+        "file": "android/host-access.patch",
+        "from": [
+          "Horizon Offline verified and guest hosting"
+        ]
       }
     ],
     "catalog": "crates/horizon-client/src/android/vanilla-releases.txt",
@@ -89,6 +95,12 @@
         "file": "ios/game-modes.patch",
         "from": [
           "Horizon Mobile game-mode picker"
+        ]
+      },
+      {
+        "file": "ios/host-access.patch",
+        "from": [
+          "Horizon Offline verified and guest hosting"
         ]
       }
     ],
@@ -178,6 +190,12 @@
         "file": "starling/parity.patch",
         "from": [
           "Horizon Offline mobile library, profile and launcher integration"
+        ]
+      },
+      {
+        "file": "starling/host-access.patch",
+        "from": [
+          "Horizon Offline verified and guest hosting"
         ]
       }
     ],

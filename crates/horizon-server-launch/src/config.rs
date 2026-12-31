@@ -280,6 +280,8 @@ pub struct Config {
 #[serde(default, deny_unknown_fields)]
 pub struct Proxy {
     pub enabled: bool,
+    /// Offer Horizon clients a separate guest identity alongside verified Minecraft accounts.
+    pub allow_guests: bool,
     /// The port the game listens on, on 127.0.0.1; 0 takes a free one at every start of horizon-server.
     pub game_port: u16,
     /// How long a player is held through a restart before it is sent away if the game isn't back.
@@ -290,6 +292,7 @@ impl Default for Proxy {
     fn default() -> Self {
         Self {
             enabled: false,
+            allow_guests: false,
             game_port: 0,
             hold_seconds: 60,
         }
@@ -297,6 +300,10 @@ impl Default for Proxy {
 }
 
 impl Proxy {
+    pub fn active(&self) -> bool {
+        self.enabled || self.allow_guests
+    }
+
     fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -881,7 +888,10 @@ impl Config {
         if !(1..=3600).contains(&self.proxy.hold_seconds) {
             return Err("proxy.hold_seconds must be from 1 to 3600".into());
         }
-        if self.proxy.enabled && self.proxy.game_port == self.server.port {
+        if self.proxy.allow_guests && !self.server.online_mode {
+            return Err("proxy.allow_guests requires server.online_mode = true".into());
+        }
+        if self.proxy.active() && self.proxy.game_port == self.server.port {
             return Err("proxy.game_port is server.port: the game listens behind the proxy, on its own port".into());
         }
         // The game opens these as given, reading them, appending player text or rewriting them,
@@ -979,7 +989,7 @@ impl Config {
                 .map(|(k, v)| (k.clone(), property_text(v))),
         );
         // Behind the proxy the game listens where only it goes (`game_port` is set once the proxy runs).
-        if self.proxy.enabled && self.proxy.game_port != 0 {
+        if self.proxy.active() && self.proxy.game_port != 0 {
             for (key, value) in [
                 ("server-ip".to_owned(), "127.0.0.1".to_owned()),
                 ("server-port".to_owned(), self.proxy.game_port.to_string()),
@@ -2203,6 +2213,20 @@ words_file = \"../a.txt\"
         assert_eq!(on.server.port, 25565);
         assert!(render(&on).contains("[proxy]"));
         assert!(!render(&config).contains("[proxy]"));
+    }
+
+    #[test]
+    fn guest_access_uses_the_proxy_and_keeps_the_public_account_checks_enabled() {
+        let config = Config::parse("[proxy]\nallow_guests = true\ngame_port = 25999\n").unwrap();
+        assert!(config.server.online_mode);
+        assert!(config.proxy.active());
+        assert!(config.proxy.allow_guests);
+        let offline = "[server]\nonline_mode = false\n[proxy]\nallow_guests = true\n";
+        assert!(
+            Config::parse(offline)
+                .unwrap_err()
+                .contains("server.online_mode = true")
+        );
     }
 
     #[test]

@@ -1,4 +1,4 @@
-## Horizon Offline 0.7.5
+## Horizon Offline 0.7.6
 
 - Set up Microsoft sign-in on desktop under **Settings → Accounts** with an approved Application
   (client) ID. Desktop and native iOS builds can also receive the ID from **launcher compile**.
@@ -16,6 +16,8 @@
 
 - Sign in with an Xbox profile for local play. Horizon displays your gamertag and keeps your skin and cape choices with the account. Import PNGs, use public skin services, or exchange a `.horizonlook` file.
 - Open **Settings → Accounts → Appearance** to upload and reset your Minecraft skin and to browse, equip or hide capes from your Minecraft.net collection. **Change name · Experimental** supports local player names and Minecraft profile renames.
+- **Host nickname · Experimental** changes the display name on Horizon hosts that allow guests. Verified players keep their Minecraft profile, skin, cape and saved progress. **Allow guests alongside verified accounts** is available in the desktop server settings.
+- **Join** on the official Horizon server's launcher entry installs and prepares the current signed Horizon build in a separate instance. The official Nightly targets Minecraft 26.4.1.
 - Desktop packages now include the game built with the launcher. Select the newest compatible standard installation in **Versions** to use it. Older pins, imports and native mod builds keep their own programs.
 - The game refreshes equipped local cosmetics while you play. Single-player cosmetics are on by default for new settings. The game respects an existing choice to hide them.
 - Offline profiles can negotiate encryption with servers that accept guests. The server still decides who can join.
@@ -23,6 +25,7 @@
 - **HorizonX 0.3.10** runs the dedicated engine on Windows x64 and ARM64, Intel and Apple Silicon Macs, and Linux x64. The server panel can save a new TCP port, request a one-hour NAT-PMP mapping and release it early. Tailscale detection also checks for an active address.
 - **Starling for Android** adds a separate ARM64 app with touch controls, a mod catalog and performance tools. Install it alongside Horizon Mobile to keep separate profiles.
 - Android adds motion sensor fallbacks. iOS adds gyroscope aiming, sensitivity controls and native Liquid Glass on iOS 26.
+- Native Android, Starling and iOS can join Horizon 26.3 hosts that allow guests. The Java companion's version picker includes Minecraft 26.4.1.
 
 ### Browser
 

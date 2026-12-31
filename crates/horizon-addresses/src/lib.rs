@@ -41,6 +41,11 @@ pub const HORIZON_GITHUB_REPO: &str = "horizon-rust/horizon";
 pub const OFFLINE_ISSUES: &str = "https://github.com/mxsynry/cracked-horizon/issues";
 pub const OFFLINE_README: &str = "https://github.com/mxsynry/cracked-horizon#readme";
 pub const MOJANG_PROFILES: &str = "https://api.mojang.com/users/profiles/minecraft/";
+pub const MOJANG_PUBLIC_PROFILE: &str =
+    "https://sessionserver.mojang.com/session/minecraft/profile/";
+pub const XBOX_PROFILE: &str = "https://profile.xboxlive.com";
+pub const XBOX_PROFILE_RELYING_PARTY: &str = "http://xboxlive.com";
+pub const XBOX_GAMERTAG_SETTINGS: &str = "https://social.xbox.com/changegamertag";
 pub const LABY_NAME: &str = "Laby.net";
 pub const ELY_AUTH_BASE: &str = "https://authserver.ely.by/auth";
 pub const AUTHLIB_INJECTOR: &str = "https://github.com/yushijinhun/authlib-injector/releases/download/v1.2.8/authlib-injector-1.2.8.jar";

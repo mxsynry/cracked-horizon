@@ -9,7 +9,13 @@ impl Launcher {
         self.load_auth_statuses(false);
         if let Some(tag) = self.starting_client.take() {
             let instance_id = self.starting_instance.take();
-            let mut cmd = backend::client_command(&tag);
+            let mut cmd = if self.quick_play.as_ref().is_some_and(|(flag, address)| {
+                *flag == "--server" && self.is_official_server(address)
+            }) {
+                backend::official_client_command(&tag)
+            } else {
+                backend::client_command(&tag)
+            };
             let pass = match session {
                 Ok(pass) => pass,
                 Err(refused) => {

@@ -670,9 +670,67 @@ pub fn command(dir: &Path, args: &[&str]) -> Result<Command, String> {
     let program = program().ok_or(
         "The server programs aren't set up yet: create a server, or press Prepare on its page.",
     )?;
+    let program = bundled_host()?.unwrap_or(program);
     let mut cmd = crate::process::command(program);
     cmd.arg("--dir").arg(dir).args(args);
     Ok(cmd)
+}
+
+/// Install the launcher's own supervisor beside a matching engine, with the existing installation
+/// still providing the published releases and prepared resources. Server folders are untouched.
+fn bundled_host() -> Result<Option<PathBuf>, String> {
+    let Some(bundle) = backend::packaged_files().map(|dir| dir.join("game")) else {
+        return Ok(None);
+    };
+    if !bundle.join(PROGRAM).is_file() {
+        return Ok(None);
+    }
+    let revision = fs::read_to_string(bundle.join("SOURCE-COMMIT")).map_err(|e| e.to_string())?;
+    let revision = revision.trim();
+    if revision.len() != 40 || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("The bundled Horizon server has an invalid source revision.".into());
+    }
+    let root = std::path::absolute(runtime_root()).map_err(|e| e.to_string())?;
+    let releases = root.join("releases");
+    let release = releases.join(format!(
+        ".launcher-{}-{}",
+        backend::VERSION,
+        &revision[..12]
+    ));
+    let program = release.join(PROGRAM);
+    if program.is_file() {
+        return Ok(Some(program));
+    }
+    let engine = format!("horizon-client{}", std::env::consts::EXE_SUFFIX);
+    let stage = tempfile::Builder::new()
+        .prefix(".host-")
+        .tempdir_in(&releases)
+        .map_err(|e| e.to_string())?;
+    let install = || -> std::io::Result<()> {
+        for file in [PROGRAM, engine.as_str()] {
+            fs::copy(bundle.join(file), stage.path().join(file))?;
+        }
+        fs::write(
+            stage
+                .path()
+                .join(horizon_server_launch::BUNDLED_HOST_MARKER),
+            revision,
+        )?;
+        let local = stage.path().join(".local");
+        fs::create_dir(&local)?;
+        dir_link(
+            &root.join("game-files/horizon-client"),
+            &local.join("horizon-client"),
+        )?;
+        Ok(())
+    };
+    install().map_err(|e| e.to_string())?;
+    complete(stage.path())?;
+    match fs::rename(stage.path(), &release) {
+        Err(error) if !program.is_file() => return Err(error.to_string()),
+        _ => {}
+    }
+    Ok(Some(program))
 }
 
 fn supervisor_log(dir: &Path) -> PathBuf {
