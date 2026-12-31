@@ -182,12 +182,28 @@ jobs:
           if ! xcrun metal --version > /dev/null 2>&1; then
             echo 'LAUNCHER_FEATURES=gpui_platform/runtime_shaders' >> "$GITHUB_ENV"
           fi
+      - name: Read the HorizonX engine pin
+        id: engine-pin
+        if: runner.os == 'macOS' || matrix.name == 'windows-arm64'
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import pathlib
+          import re
+          pin = json.loads(pathlib.Path("../packaging/horizonx/engine.json").read_text(encoding="utf-8"))
+          if not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+", pin["repository"]):
+              raise SystemExit("Invalid HorizonX repository")
+          if not re.fullmatch(r"[0-9a-f]{40}", pin["revision"]):
+              raise SystemExit("Invalid HorizonX revision")
+          for key in ("repository", "revision"):
+              print(f"{key}={pin[key]}")
+          PY
       - name: Check out the HorizonX engine sources
         if: runner.os == 'macOS' || matrix.name == 'windows-arm64'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          repository: SaphirePay/HorizonX
-          ref: 06c32e480571f14bd74f94ed6166b79370a595a1
+          repository: ${{ steps.engine-pin.outputs.repository }}
+          ref: ${{ steps.engine-pin.outputs.revision }}
           persist-credentials: false
           path: engine-source
           sparse-checkout: horizonsx

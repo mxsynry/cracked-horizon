@@ -6,6 +6,7 @@
 //! Skins are the layout every Java Edition skin uses: 64×64, or the older 64×32 (whose left arm
 //! and leg are the right ones mirrored). Capes are 64×32 (or the older 22×17).
 pub mod catalog;
+pub mod xyrios;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -243,6 +244,14 @@ impl RemoteLook {
     }
     pub fn has_cape(&self) -> bool {
         self.cape.is_some()
+    }
+    pub fn skin_png(&self) -> Option<(&[u8], Model)> {
+        self.skin
+            .as_ref()
+            .map(|(bytes, model)| (bytes.as_slice(), *model))
+    }
+    pub fn cape_png(&self) -> Option<&[u8]> {
+        self.cape.as_deref()
     }
 }
 

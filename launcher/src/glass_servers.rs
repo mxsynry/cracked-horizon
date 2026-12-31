@@ -29,10 +29,6 @@ fn tone(status: &Status) -> Tone {
 
 impl Launcher {
     pub(super) fn glass_servers_page(&mut self, cx: &mut Context<Self>) -> Div {
-        let head = glass_ui::page_head(
-            tr("HorizonX"),
-            tr("Host a world for your friends with buttons and no commands. The same program runs on a rented server too."),
-        );
         // The mockup always shows a server: the open one, else the first.
         if self.servers.open.is_none() {
             if let Some(first) = self.servers.list.first() {
@@ -50,11 +46,13 @@ impl Launcher {
             None => self.glass_no_server(cx),
         };
         let status = self.servers.status();
+        let stacked = self.window_width < 1170.;
         let side = div()
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(SIDE))
+            .when(stacked, |d| d.w_full())
+            .when(!stacked, |d| d.w(px(SIDE)))
             .gap(px(10.))
             .child(self.glass_server_list(cx))
             .children(open.is_some().then(|| self.glass_addresses(&status, cx)));
@@ -62,19 +60,16 @@ impl Launcher {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(head)
             .child(self.horizonx_panel(cx))
             .child(
                 div()
                     .flex()
                     .items_start()
+                    .when(stacked, |d| d.flex_col().items_stretch())
                     .gap(px(10.))
                     .child(main.flex_1().min_w_0())
                     .child(side),
             );
-        // Sculk's banner right under the server, where it is seen without scrolling past the
-        // server's tabs (as before the glass look, under the page's actions).
-        page = page.children(self.glass_sculk(cx));
         if let Some(dir) = &open {
             page = page.child(self.glass_server_tabs(dir, &status, cx));
         }
@@ -815,46 +810,6 @@ impl Launcher {
             .when(players, |d| {
                 d.child(self.internet_invites(port_of(self), cx).relative())
             })
-    }
-
-    /// Sculk's banner (sponsor, not in the mockup) on a glass card: "Partner" as the cards' small
-    /// headings, Hide once it has been on screen a while, the banner Sculk made.
-    fn glass_sculk(&mut self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.settings.partner_hidden {
-            return None;
-        }
-        let t = self.theme;
-        let width = 600.;
-        let mut head = div()
-            .relative()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(ui::card_heading(tr("Partner")));
-        if self.settings.partner_seen_secs >= partner::SEEN_BEFORE_HIDE {
-            head = head.child(
-                button("partner-servers-hide", "Hide", Kind::Ghost, &t)
-                    .h(px(28.))
-                    .px(px(10.))
-                    .text_size(px(13.))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.settings.partner_hidden = true;
-                        this.save_settings();
-                        cx.notify();
-                    })),
-            );
-        }
-        Some(
-            glass::plate(radius::PANEL)
-                .mt(px(10.))
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .w(px(width + 40.))
-                .p(px(20.))
-                .child(head)
-                .child(partner::banner_image("partner-servers", width, &t).relative()),
-        )
     }
 }
 

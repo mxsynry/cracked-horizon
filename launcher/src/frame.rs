@@ -1,7 +1,4 @@
-//! The glass look's frame (the mockup's `launcher-app.tsx`): the sidebar plate with the
-//! instances, the launcher's update, Sculk's card, Discord and the links; the top bar with the
-//! pages in a glass tab strip, the player, Microsoft sign-in and Settings; and the menus they open.
-//! Dark appearance only for now (`docs/design-system.md`, "Glass").
+//! Desktop navigation and the account and instance menus.
 use super::*;
 use crate::glass_ui::{self as ui, white, Tone};
 use crate::instances_page::java_line;
@@ -42,9 +39,17 @@ pub(crate) fn row_phase(id: &str, running: &[&str], starting: Option<&str>) -> O
 /// The rail's distance from the window's edges (`m-3.5`).
 pub const MARGIN: f32 = 14.;
 
-/// The rail's width at rest (icons) and open (icons and names), while the pointer is on it.
-pub const RAIL: f32 = 80.;
-pub const RAIL_OPEN: f32 = 248.;
+const COMPACT_RAIL: f32 = 162.;
+const WIDE_RAIL: f32 = 208.;
+
+/// A fixed rail at each width, so hovering never moves or covers the page.
+pub(super) fn rail_width(window: f32) -> f32 {
+    if window < 1000. {
+        COMPACT_RAIL
+    } else {
+        WIDE_RAIL
+    }
+}
 /// What drifting particles (Taiga's snow, Hypr Neon's streaks, leaves, petals) keep clear of in a
 /// window of `w` by `h`: the title and top bars, the rail, and the text. Home's hero text sits in
 /// the left column and its tabs below it, so the sky drifts through the top right between them;
@@ -53,7 +58,7 @@ pub fn keep_clear(w: f32, h: f32, home: bool) -> rain::Keep {
     const TOP: f32 = 32. + MARGIN + theme::TOPBAR;
     const HERO: f32 = 400.;
     const HERO_WIDTH: f32 = 640.;
-    let left = MARGIN + RAIL;
+    let left = MARGIN + rail_width(w);
     let body = if home { HERO } else { TOP };
     rain::Keep([
         [0., 0., w, TOP],
@@ -65,60 +70,10 @@ pub fn keep_clear(w: f32, h: f32, home: bool) -> rain::Keep {
     ])
 }
 
-/// How the rail opens and shuts: quick, settling from a little past its width.
-const RAIL_MOTION: horizon_theme::Motion = horizon_theme::Motion {
-    name: "rail",
-    ms: 320,
-    curve: [0.22, 0.9, 0.3, 1.08],
-};
-/// Discord's own blurple, in every theme, and under the pointer.
-const DISCORD: u32 = 0x5865F2;
-const DISCORD_HOVER: u32 = 0x4752C4;
-
-/// The rail's state: whether the pointer is on it, and where its last opening or shutting began.
 #[derive(Default)]
 pub struct Rail {
-    pub hovered: bool,
-    open: bool,
-    since: Option<Instant>,
-    from: f32,
-    at: f32,
-    /// The instance list's scroll, for the cue that more rows sit below.
     list: gpui::ScrollHandle,
-    /// The web links shown in full while the instance list overflows (they fold into one row).
     links_open: bool,
-}
-
-impl Rail {
-    /// How far open the rail is, 0 to 1 (a little past 1 as it settles). `pinned`: something it
-    /// opened is still open (a row's menu), so it stays open without the pointer. Frames are asked
-    /// for only while it moves; under reduced motion it jumps.
-    pub fn progress(&mut self, window: &mut Window, pinned: bool) -> f32 {
-        // `HORIZON_LAUNCHER_RAIL_OPEN=1` holds it open, for screenshots.
-        static HELD: std::sync::LazyLock<bool> =
-            std::sync::LazyLock::new(|| std::env::var_os("HORIZON_LAUNCHER_RAIL_OPEN").is_some());
-        let want = self.hovered || pinned || *HELD;
-        if want != self.open {
-            self.open = want;
-            self.from = self.at;
-            self.since = Some(Instant::now());
-        }
-        let to = if want { 1. } else { 0. };
-        let t = match self.since {
-            Some(since) if !crate::motion::still() => {
-                since.elapsed().as_secs_f32() / RAIL_MOTION.secs()
-            }
-            _ => 1.,
-        };
-        if t >= 1. {
-            self.since = None;
-            self.at = to;
-            return to;
-        }
-        self.at = self.from + (to - self.from) * RAIL_MOTION.ease(t);
-        window.request_animation_frame();
-        self.at
-    }
 }
 
 /// The ⋮ menu of a sidebar row while open: whose, and whether Delete… was pressed once.
@@ -389,7 +344,9 @@ impl Launcher {
                             match clicked.kind {
                                 InstanceKind::Default | InstanceKind::Own => {
                                     this.select_instance(&clicked);
-                                    this.go(Page::Play);
+                                    if this.page != Page::Mods {
+                                        this.go(Page::Play);
+                                    }
                                 }
                                 InstanceKind::Port => {
                                     this.show_modpack(Some(clicked.id["port:".len()..].into()))
@@ -421,103 +378,58 @@ impl Launcher {
         out
     }
 
-    /// The rail: a strip of instance icons that opens into names, states and links while the
-    /// pointer is on it (or one of its menus is open). It opens over the page, which keeps the
-    /// collapsed rail's room, so the page never moves or squeezes under the pointer. Its foot keeps the launcher's update, Sculk's card, Discord,
-    /// the project's links, Settings and the version.
-    pub(super) fn glass_rail(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    pub(super) fn glass_rail(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme;
-        let soft = self.look.accent_soft;
-        self.load_packs();
-        let pinned = self.row_menu.open.is_some();
-        let p = self.rail.progress(window, pinned);
-        let open = p > 0.5;
-        // Names and lines fade in over the second half of the opening, as the width arrives.
-        let label = ((p - 0.35) / 0.65).clamp(0., 1.);
-        let fade = move |d: Div| d.min_w_0().overflow_hidden().opacity(label);
-
-        // A rail button: an icon, its name beside it once the rail opens.
-        let button = |id: SharedString, icon: &'static str, name: SharedString, active: bool| {
+        let width = rail_width(self.window_width);
+        let labelled = width == WIDE_RAIL;
+        let row = |id: SharedString, icon: &'static str, title: SharedString, current| {
             keyboard(
-                track_hover(
-                    div()
-                        .id(id.clone())
-                        .relative()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(12.))
-                        .w_full()
-                        .h(px(42.))
-                        .px(px(17.5))
-                        .rounded(px(radius::ROW))
-                        .border_1()
-                        .border_color(if active {
-                            white(ui::edge::STRONG)
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .when(active, |d| d.bg(white(fill::ACTIVE)))
-                        .cursor_pointer()
-                        .child(ui::hover_edge(&id, radius::ROW, fill::ROW_HOVER, true))
-                        .child(ui::icon(icon, 19., white(ink::SOFT)).relative())
-                        .child(
-                            fade(ui::text(14., FontWeight::MEDIUM, ink::STRONG).relative())
-                                .whitespace_nowrap()
-                                .child(name.clone()),
-                        )
-                        // Narrow, the rail shows icons alone: the name on hover.
-                        .when(!open, |d| d.tooltip(ui::tip(name))),
-                    id,
-                ),
+                div()
+                    .id(id)
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .w_full()
+                    .h(px(36.))
+                    .gap(px(10.))
+                    .px(px(10.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .when(current, |d| d.bg(t.button).text_color(t.ink))
+                    .hover(|s| s.bg(t.raised).text_color(t.ink))
+                    .text_color(if current { t.ink } else { t.ink_soft })
+                    .child(ui::icon(
+                        icon,
+                        17.,
+                        if current { t.accent } else { t.ink_soft },
+                    ))
+                    .child(text(theme::UI).truncate().child(title.clone()))
+                    .when(!labelled, |d| d.tooltip(ui::tip(title))),
                 &t,
             )
         };
-
-        // Add instance: the accent's outline, not the sun gradient, so Play stays the one bright
-        // button on Home.
-        let add = keyboard(
-            track_hover(
-                div()
-                    .id("add-instance")
-                    .relative()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(12.))
-                    .w_full()
-                    .h(px(42.))
-                    .px(px(17.5))
-                    .rounded(px(radius::ROW))
-                    .bg(ui::color(self.look.accent).opacity(0.08))
-                    .border_1()
-                    .border_color(ui::color(self.look.accent).opacity(0.5))
-                    .hover(|s| {
-                        s.bg(ui::color(self.look.accent).opacity(0.16))
-                            .border_color(ui::color(self.look.accent).opacity(0.8))
-                    })
-                    .cursor_pointer()
-                    .child(ui::icon("plus-sign", 19., ui::color(soft)))
-                    .child(
-                        fade(ui::text(14., FontWeight::SEMIBOLD, ink::FULL))
-                            .whitespace_nowrap()
-                            .child(tr("Add instance")),
-                    )
-                    .when(!open, |d| d.tooltip(ui::tip(tr("Add instance"))))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.open_instance_dialog(None);
-                        cx.notify();
-                    })),
-                "add-instance".into(),
-            ),
-            &t,
-        );
-
-        let mut list = div()
+        let selected = if self.page == Page::Settings {
+            self.behind
+        } else {
+            self.page
+        };
+        let mut nav = div().flex().flex_col().flex_none().gap(px(3.));
+        for (page, title, _, icon) in crate::workspace_nav::DESTINATIONS {
+            nav = nav.child(
+                row(
+                    format!("workspace-{title}").into(),
+                    icon,
+                    tr(title).into(),
+                    selected.workspace() == page,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.go(page);
+                    cx.notify();
+                })),
+            );
+        }
+        self.load_packs();
+        let instance_list = div()
             .id("side-list")
             .flex()
             .flex_col()
@@ -525,344 +437,126 @@ impl Launcher {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.rail.list)
-            .children(self.glass_instances(open, label, cx));
-
-        // The player's hosted servers, one more section under the instances.
-        let servers: Vec<_> = self
-            .servers
-            .sidebar_list()
-            .map(<[_]>::to_vec)
-            .unwrap_or_else(|| self.side_servers.clone());
-        if !servers.is_empty() {
-            list = list.child(
+            .children(self.glass_instances(labelled, if labelled { 1. } else { 0. }, cx));
+        let add = row(
+            "add-instance".into(),
+            "plus-sign",
+            tr("Add instance").into(),
+            false,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.open_instance_dialog(None);
+            cx.notify();
+        }));
+        let settings = row(
+            "rail-settings".into(),
+            "sliders-horizontal",
+            tr("Settings").into(),
+            self.page == Page::Settings,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.go(Page::Settings);
+            cx.notify();
+        }));
+        let help = row(
+            "rail-links".into(),
+            "more-horizontal",
+            tr("Help & links").into(),
+            self.rail.links_open,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.rail.links_open = !this.rail.links_open;
+            cx.notify();
+        }));
+        let mut footer = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(3.))
+            .border_t_1()
+            .border_color(t.rule)
+            .pt(px(8.));
+        if labelled {
+            footer = footer.children(self.rail_update_card(self.look.accent_soft, cx));
+        }
+        if self.rail.links_open {
+            let links = [
+                ("docs", "Documentation", "book", self.links.docs.clone()),
+                ("website", "Website", "globe-02", self.links.website.clone()),
+                (
+                    "discord",
+                    "Join the Discord",
+                    "discord",
+                    self.links.discord.clone(),
+                ),
+                ("roadmap", "Roadmap", "map", self.links.roadmap.clone()),
+                (
+                    "sponsor",
+                    "Sponsor",
+                    "favourite",
+                    self.links.sponsor.clone(),
+                ),
+            ];
+            footer = footer.child(
                 div()
-                    .h(px(22.))
+                    .id("rail-help-links")
                     .flex()
-                    .items_end()
-                    .px(px(8.))
-                    .pb(px(4.))
-                    .child(
-                        fade(ui::text(12., FontWeight::MEDIUM, ink::DIM))
-                            .whitespace_nowrap()
-                            .child(tr("HorizonX")),
+                    .flex_col()
+                    .max_h(px(144.))
+                    .overflow_y_scroll()
+                    .children(
+                        links
+                            .into_iter()
+                            .filter(|(_, _, _, url)| !url.is_empty())
+                            .map(|(id, title, icon, url)| {
+                                row(id.into(), icon, tr(title).into(), false)
+                                    .on_click(move |_, _, cx| cx.open_url(&url))
+                            }),
                     ),
             );
         }
-        let mut server_rows = div().flex().flex_col().gap(px(2.));
-        for e in &servers {
-            let up = self.servers.is_up(&e.dir);
-            let shown = self.page == Page::Servers && self.servers.open.as_ref() == Some(&e.dir);
-            let dir = e.dir.clone();
-            server_rows = server_rows.child(
-                ui::row(format!("side-server-{}", e.dir.display()), shown, 8., &t)
-                    .child(
-                        div()
-                            .relative()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(px(38.))
-                            .rounded(px(radius::CONTROL))
-                            .bg(white(fill::BUTTON))
-                            .child(ui::icon("computer-terminal-01", 18., white(ink::STRONG))),
-                    )
-                    .child(fade(ui::row_text(
-                        e.name.clone(),
-                        if up {
-                            (Tone::Live, tr("Running").into())
-                        } else {
-                            (Tone::Off, tr("Stopped").into())
-                        },
-                    )))
-                    .when(!open, |d| d.tooltip(ui::tip(e.name.clone())))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.open_server(dir.clone());
-                        this.go(Page::Servers);
-                        cx.notify();
-                    })),
-            );
-        }
-        let list = list.child(server_rows);
-        // More rows than the rail shows: the web links fold into one row, and while rows sit
-        // below the list's foot a fade and a "More" pill say so; the pill scrolls to them.
-        let rows = self.instances.list.len() + servers.len();
-        let overflows = 52. * rows as f32 > f32::from(window.viewport_size().height) - 420.;
-        let scroll = self.rail.list.clone();
-        // Before the list's first layout the handle knows no height: the estimate stands in.
-        let below = match scroll.max_offset().y {
-            max if max == px(0.) => overflows,
-            max => max + scroll.offset().y > px(2.),
-        };
-        let more = div()
-            .id("rail-more")
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .gap(px(4.))
-            .h(px(24.))
-            .px(px(10.))
-            .rounded_full()
-            .border_1()
-            .border_color(white(ui::edge::STRONG))
-            .bg(white(fill::ACTIVE))
-            .cursor_pointer()
-            .child(ui::icon("arrow-down-01", 14., white(ink::STRONG)))
-            .when(open, |d| {
-                d.child(
-                    fade(ui::text(12., FontWeight::MEDIUM, ink::STRONG))
-                        .whitespace_nowrap()
-                        .child(tr("More")),
-                )
-            })
-            .when(!open, |d| d.tooltip(ui::tip(tr("More instances below"))))
-            .on_click(move |_, _, _| scroll.scroll_to_bottom());
-        // The fade sits over the list's last rows; the pill gets its own line under them, so it
-        // never covers a tile.
-        let list = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .gap(px(6.))
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .child(list)
-                    .when(below, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .right_0()
-                                .bottom_0()
-                                .h(px(28.))
-                                .bg(gpui::linear_gradient(
-                                    180.,
-                                    gpui::linear_color_stop(gpui::black().opacity(0.), 0.),
-                                    gpui::linear_color_stop(gpui::black().opacity(0.3), 1.),
-                                )),
-                        )
-                    }),
-            )
-            .when(below, |d| {
-                d.child(div().flex().flex_none().justify_center().child(more))
-            });
-
-        // A hairline set in from the rail's sides: between the instances and the buttons, and
-        // between Settings and the version.
-        let rule = || {
-            div()
-                .flex_none()
-                .h(px(1.))
-                .mx(px(10.))
-                .my(px(4.))
-                .bg(white(0.1))
-        };
-        let mut foot = div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap(px(2.))
-            .pt(px(4.))
-            .child(rule());
-        // The launcher's own update: the card while open; a dot on Settings while narrow.
-        let updating = match self.self_update {
-            SelfUpdate::Downloading(..) | SelfUpdate::Ready(_) => true,
-            SelfUpdate::Stuck(_) => !self.self_update_hidden,
-            _ => false,
-        };
-        if open {
-            foot = foot.children(self.rail_update_card(soft, cx));
-            // Sculk's card (a sponsor), only where the rail is wide enough to show it.
-            // When the instances already overflow the rail, the list keeps the room.
-            if !self.settings.partner_hidden && p > 0.98 && !overflows {
-                let free = f32::from(window.viewport_size().height) - 420. - 52. * rows as f32;
-                let mut side = div().relative().mb(px(6.)).child(partner::card(
-                    "partner-side",
-                    RAIL_OPEN - 24.,
-                    free < partner::TALL_HEIGHT,
-                    &t,
-                ));
-                if self.settings.partner_seen_secs >= partner::SEEN_BEFORE_HIDE {
-                    side = side.child(partner::hide_button("partner-hide", &t).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.settings.partner_hidden = true;
-                            this.save_settings();
-                            cx.notify();
-                        }),
-                    ));
-                }
-                foot = foot.child(side);
-            }
-        }
-
-        // Discord keeps its own blurple in every theme, as the icon at rest and the fill under the
-        // pointer, so it never reads as the selected page. No pulse.
-        if !self.links.discord.is_empty() {
-            let url = self.links.discord.clone();
-            let did = SharedString::from("discord");
-            let hovered = crate::hover_is(&did);
-            foot = foot.child(keyboard(
-                track_hover(
-                    div()
-                        .id(did.clone())
-                        .relative()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(12.))
-                        .w_full()
-                        .h(px(42.))
-                        .mb(px(4.))
-                        .px(px(17.5))
-                        .rounded(px(radius::ROW))
-                        .when(hovered, |d| d.bg(ui::color(DISCORD_HOVER)))
-                        .cursor_pointer()
-                        .child(ui::icon(
-                            "discord",
-                            19.,
-                            if hovered {
-                                gpui::white()
-                            } else {
-                                ui::color(DISCORD)
-                            },
-                        ))
-                        .child(
-                            fade(ui::text(14., FontWeight::SEMIBOLD, 1.))
-                                .text_color(if hovered {
-                                    gpui::white()
-                                } else {
-                                    white(ink::STRONG)
-                                })
-                                .whitespace_nowrap()
-                                .child(tr("Join the Discord")),
-                        )
-                        .when(!open, |d| d.tooltip(ui::tip(tr("Join the Discord"))))
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
-                    did,
-                ),
-                &t,
-            ));
-        }
-        let links = [
-            (
-                "sponsor",
-                tr("Sponsor"),
-                "favourite",
-                self.links.sponsor.clone(),
-            ),
-            ("roadmap", tr("Roadmap"), "map", self.links.roadmap.clone()),
-            ("docs", tr("Documentation"), "book", self.links.docs.clone()),
-            (
-                "website",
-                tr("Website"),
-                "globe-02",
-                self.links.website.clone(),
-            ),
-        ];
-        // While the instances overflow, the links fold into one row the player can open.
-        let folded = overflows && !self.rail.links_open;
-        if overflows && links.iter().any(|(.., url)| !url.is_empty()) {
-            let (name, icon) = if folded {
-                (tr("More links"), "more-horizontal")
-            } else {
-                (tr("Fewer links"), "chevron-down")
-            };
-            foot = foot.child(
-                button("rail-links".into(), icon, name.into(), false).on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| {
-                        this.rail.links_open = !this.rail.links_open;
-                        cx.notify();
-                    },
-                )),
-            );
-        }
-        for (id, name, icon, url) in links {
-            if url.is_empty() || folded {
-                continue;
-            }
-            foot = foot.child(
-                button(SharedString::from(id), icon, name.into(), false)
-                    .on_click(move |_, _, cx| cx.open_url(&url)),
-            );
-        }
-        let settings_open = self.page == Page::Settings;
-        foot = foot.child(
-            button(
-                "rail-settings".into(),
-                "sliders-horizontal",
-                tr("Settings").into(),
-                settings_open,
-            )
-            .child(
-                // The launcher's update waits: a dot on Settings while the rail is narrow.
-                div()
-                    .absolute()
-                    .top(px(9.))
-                    .left(px(27.))
-                    .when(!(updating && !open), |d| d.invisible())
-                    .child(ui::dot(Tone::Accent(soft))),
-            )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.go(Page::Settings);
-                cx.notify();
-            })),
-        );
-        // The launcher's version under it: "Launcher 0.2.0" open, the number alone while narrow.
-        let version: SharedString = if open {
-            trf("Launcher {version}", &[("version", backend::VERSION)]).into()
-        } else {
-            backend::VERSION.into()
-        };
-        foot = foot.child(rule()).child(
-            div()
-                .flex()
-                .items_center()
-                .h(px(20.))
-                .px(px(if open { 12. } else { 0. }))
-                .when(!open, |d| d.justify_center())
-                .child(
-                    ui::text(11.5, FontWeight::NORMAL, ink::DIM)
-                        .id("launcher-version")
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(version)
-                        .when(!open, |d| {
-                            d.tooltip(ui::tip(trf(
-                                "Launcher {version}",
-                                &[("version", backend::VERSION)],
-                            )))
-                        }),
-                ),
-        );
-
-        let width = RAIL + (RAIL_OPEN - RAIL) * p;
-        crate::glass::plate(radius::PANEL)
+        div()
             .id("rail")
             .flex()
             .flex_col()
             .flex_none()
-            .gap(px(10.))
+            .gap(px(8.))
             .w(px(width))
-            .px(px(12.))
+            .h_full()
+            .px(px(10.))
             .py(px(12.))
-            .overflow_hidden()
-            // Open, it lies over the page: a shadow lifts it off what it covers.
-            .when(p > 0.02, |d| d.shadow_lg())
-            .occlude()
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.rail.hovered = *hovered;
-                cx.notify();
-            }))
+            .bg(t.side)
+            .border_r_1()
+            .border_color(t.rule)
+            .child(nav)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .border_t_1()
+                    .border_color(t.rule)
+                    .pt(px(6.))
+                    .when(labelled, |d| {
+                        d.child(
+                            text(theme::CAPTION)
+                                .px(px(10.))
+                                .text_color(t.ink_soft)
+                                .child(tr("Instances")),
+                        )
+                    }),
+            )
             .child(add)
-            .child(list.relative())
-            .child(foot.relative())
+            .child(instance_list)
+            .child(
+                footer.child(help).child(settings).child(
+                    text(theme::CAPTION)
+                        .px(px(10.))
+                        .text_color(t.muted)
+                        .child(backend::VERSION),
+                ),
+            )
     }
 
     /// The launcher's own update, as a card at the open rail's foot (while one downloads, waits,
@@ -975,7 +669,7 @@ impl Launcher {
     /// The glass top bar, across the window above the rail and the page: the edition switch over
     /// the rail, the pages, then search (the palette), the last native build's log and the player.
     /// Launcher settings live in the rail.
-    pub(super) fn glass_topbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn glass_topbar(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let compact = self.window_width < crate::glass_home::COMPACT;
         // Near the window's smallest width (960) the page tabs need all the room: the player is
@@ -986,28 +680,8 @@ impl Launcher {
             .flex_none()
             .items_center()
             .justify_center()
-            .w(px(RAIL))
+            .w(px(76.))
             .child(self.edition_switch(cx));
-        let mut tabs = div()
-            .flex()
-            .items_center()
-            .gap(px(if compact { 2. } else { 4. }))
-            .min_w_0();
-        for (page, label, _) in Page::in_top_bar(self.wardrobe_shown()) {
-            let mut item = ui::nav_tab(format!("nav-{label}"), tr(label), self.page == page, &t);
-            if compact {
-                item = item.px(px(8.));
-            }
-            tabs = tabs.child(
-                item.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.go(page);
-                    cx.notify();
-                })),
-            );
-        }
-        let performance = self.settings.performance();
-        let strip = self.nav_strip.render(tabs, &t, performance, window);
-
         let (name, how) = self.who_plays();
         let face = self.player_head_key(&self.accounts.player(), &name);
         let open = self.account_menu;
@@ -1080,36 +754,6 @@ impl Launcher {
             .children(self.glass_account_menu(cx));
 
         // Signing in with Microsoft, while nobody is: the mockup's button.
-        let sign_in = self.accounts.selected().is_none().then(|| {
-            keyboard(
-                div()
-                    .id("topbar-sign-in")
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .h(px(44.))
-                    .px(px(if tight { 14. } else { 16. }))
-                    .rounded(px(radius::ROW))
-                    .bg(white(fill::BUTTON))
-                    .hover(|s| s.bg(white(fill::BUTTON_HOVER)))
-                    .cursor_pointer()
-                    .child(microsoft::logo(16.))
-                    .when(!tight, |d| {
-                        d.child(
-                            ui::text(14., FontWeight::MEDIUM, ink::FULL)
-                                .child(tr("Sign in with Microsoft")),
-                        )
-                    })
-                    .when(tight, |d| d.tooltip(ui::tip(tr("Sign in with Microsoft"))))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.start_sign_in();
-                        cx.notify();
-                    })),
-                &t,
-            )
-        });
-        // Search: the palette (⌘K or Ctrl+K anywhere), as a field-shaped button.
         let sid = SharedString::from("topbar-search");
         let key: &str = if cfg!(target_os = "macos") {
             "⌘K"
@@ -1180,7 +824,6 @@ impl Launcher {
             .pr(px(MARGIN + 8.))
             .pt(px(4.))
             .child(mark)
-            .child(strip)
             .children(self.toast_in_topbar())
             .child(
                 div()
@@ -1190,8 +833,7 @@ impl Launcher {
                     .items_center()
                     .gap(px(8.))
                     .child(search)
-                    .child(account)
-                    .children(sign_in),
+                    .child(account),
             )
     }
 
@@ -1266,7 +908,7 @@ impl Launcher {
             ui::menu_row("account-manage", "user", tr("Manage accounts"), false, &t).on_click(
                 cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.account_menu = false;
-                    this.go(Page::Settings);
+                    this.open_accounts();
                     cx.notify();
                 }),
             ),

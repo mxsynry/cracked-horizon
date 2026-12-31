@@ -3,8 +3,8 @@ use super::*;
 
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
         if specimen::wanted() {
+            let t = self.theme;
             return div()
                 .flex()
                 .flex_col()
@@ -16,13 +16,15 @@ impl Render for Launcher {
         if std::mem::take(&mut self.restyle) {
             self.theme = self.settings_theme(window);
         }
+        let t = self.theme;
         glass_ui::set_on(self.theme.glass);
         glass_ui::set_light(!self.theme.dark);
         glass::set_light(!self.theme.dark);
         self.look = self.theme.look;
         let performance = self.settings.performance();
+        let home = self.page == Page::Play;
         glass_ui::set_look(self.look);
-        glass_ui::set_effects(if performance {
+        glass_ui::set_effects(if performance || (!home && self.page != Page::Settings) {
             horizon_launcher::effects::Effects::CALM
         } else {
             self.settings.effects
@@ -34,10 +36,10 @@ impl Render for Launcher {
         let blur = self.look.blur;
         // Performance mode's plates are solid: no glass, no blur, nothing sampled from the scene.
         // So are an OLED theme's, over its own black sky.
-        let sunset = !performance && self.theme.glass && self.theme.dark && self.theme.scene;
+        let sunset = !performance && home && t.glass && t.dark && t.scene;
         glass::set_plain(
-            performance || (self.theme.dark && !self.theme.scene),
-            self.theme.edge,
+            performance || (t.glass && !home) || (t.dark && !t.scene),
+            t.edge,
         );
         // A frame per wheel notch's step is what Performance mode saves: notches jump there.
         glide::set_on(!performance);
@@ -50,7 +52,7 @@ impl Render for Launcher {
         cx.set_reduce_motion(motion::still());
         let blur = if performance { 0. } else { blur };
         // Hypr Neon's night rains, except in performance mode.
-        let rains = self.theme.dark && self.theme.edge.is_some() && !performance;
+        let rains = home && t.dark && t.edge.is_some() && !performance;
         let accent = self.look.accent;
         self.scale = window.scale_factor();
         self.perf.frame();
@@ -78,6 +80,7 @@ impl Render for Launcher {
             Page::Versions => self.versions_page(cx),
             Page::Mods => self.mods_page(cx),
             Page::Servers => self.servers_page(cx),
+            Page::Appearance => self.appearance_page(cx),
             Page::Wardrobe => self.wardrobe_page(cx),
             Page::Shop => self.shop_page(cx),
             Page::Settings => self.settings_page(cx),
@@ -91,6 +94,9 @@ impl Render for Launcher {
             .w_full()
             // Let the page shrink inside the padded flex row so long notices can wrap.
             .min_w_0()
+            .flex()
+            .flex_col()
+            .children(self.workspace_tabs(shown, cx))
             .child(content)
             .with_animation(
                 ElementId::named_usize("page", self.switches),
@@ -104,7 +110,7 @@ impl Render for Launcher {
         // the blocky looks keep the baked sky. The sky is tiles that don't depend on the
         // window's size, so a resize costs no rebake.
         glass::begin_build(window);
-        let painted = (!sunset && !performance).then(|| {
+        let painted = (!sunset && !performance && (home || !t.glass)).then(|| {
             let (night, size) = (t.night, (size.width.into(), size.height.into()));
             // A new blur, size or theme is blurred on a worker; the plates keep the last one
             // until it is ready, so dragging Blur never holds a frame.
@@ -159,11 +165,8 @@ impl Render for Launcher {
         // Dark: the glass frame over the scene; Light keeps the night one over the dawn.
         let (topbar, sidebar) = if t.glass {
             (
-                self.glass_topbar(window, cx),
-                self.glass_rail(window, cx)
-                    .ml(px(frame::MARGIN))
-                    .mb(px(frame::MARGIN))
-                    .into_any_element(),
+                self.glass_topbar(cx),
+                self.glass_rail(cx).into_any_element(),
             )
         } else {
             (self.topbar(cx), self.sidebar(window, cx).into_any_element())
@@ -295,25 +298,13 @@ impl Render for Launcher {
                     .flex_col()
                     .size_full()
                     .child(topbar)
-                    // The page keeps the collapsed rail's room; the rail opens over it, so the
-                    // page never moves or squeezes when the pointer reaches for an instance.
                     .child(
                         div()
-                            .relative()
                             .flex()
                             .flex_1()
                             .min_h_0()
-                            .child(div().flex_none().w(px(frame::MARGIN + frame::RAIL)))
-                            .child(div().flex().flex_col().flex_1().min_w_0().child(page))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .bottom_0()
-                                    .left_0()
-                                    .flex()
-                                    .child(sidebar),
-                            ),
+                            .child(sidebar)
+                            .child(div().flex().flex_col().flex_1().min_w_0().child(page)),
                     )
             } else {
                 div().relative().flex().size_full().child(sidebar).child(

@@ -19,6 +19,7 @@ const ENGINE: &str = if cfg!(windows) {
 
 #[derive(Deserialize)]
 struct Package<'a> {
+    release: &'a str,
     revision: &'a str,
     minecraft: &'a str,
     #[serde(borrow)]
@@ -74,6 +75,10 @@ pub fn available() -> bool {
                 .join(package.revision)
                 .join(ENGINE)
                 .is_file())
+}
+
+pub fn release() -> Option<&'static str> {
+    package().ok().map(|package| package.release)
 }
 
 pub fn managed(path: &str) -> bool {

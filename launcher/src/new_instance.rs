@@ -65,6 +65,7 @@ pub(super) struct JavaChoice {
     pub(super) loader_version: Option<String>,
     /// The loader's versions for the chosen Minecraft version, asked of its service once.
     pub(super) loader_versions: LoaderVersions,
+    pub(super) loader_rows: usize,
 }
 
 /// A loader's versions for one Minecraft version, as the dialog has them.
@@ -99,6 +100,7 @@ impl Default for JavaChoice {
             version_rows: ROWS,
             loader_version: None,
             loader_versions: LoaderVersions::NotAsked,
+            loader_rows: ROWS,
         }
     }
 }
@@ -198,6 +200,7 @@ impl Launcher {
             f(j);
             if was != (j.loader, j.version.clone()) {
                 j.loader_version = None;
+                j.loader_rows = ROWS;
             }
         }
         // An instance being edited keeps its name.
@@ -253,7 +256,7 @@ impl Launcher {
 
     /// Asks the chosen loader's service for its versions for `minecraft`, unless the dialog has
     /// them or is asking already.
-    fn ask_loader_versions(&mut self, minecraft: &str, cx: &mut Context<Self>) {
+    pub(super) fn ask_loader_versions(&mut self, minecraft: &str, cx: &mut Context<Self>) {
         let Some(j) = self.java_choice() else {
             return;
         };
@@ -479,7 +482,7 @@ impl Launcher {
             if let Some(mc) = chosen.clone() {
                 self.ask_loader_versions(&mc, cx);
                 rows = rows
-                    .child(heading("Version"))
+                    .child(heading("Loader version"))
                     .child(self.loader_version_list(&choice, cx));
             }
         }
@@ -493,14 +496,29 @@ impl Launcher {
 impl Launcher {
     /// The chosen loader's versions for the chosen game version, the newest first: Newest stable,
     /// then each version, a beta marked so.
-    fn loader_version_list(&mut self, choice: &JavaChoice, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn loader_version_list(
+        &mut self,
+        choice: &JavaChoice,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
         let n = t.night;
         let listed = match &choice.loader_versions {
             LoaderVersions::Ready(_, _, listed) => listed.clone(),
             LoaderVersions::Failed(_, _, e) => {
-                return shell::text(night::UI, c(n.danger))
-                    .child(e.clone())
+                return div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(shell::text(night::UI, c(n.danger)).child(e.clone()))
+                    .child(
+                        button("loader-retry", "Retry", Kind::Secondary, &t).on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.change(|j| j.loader_versions = LoaderVersions::NotAsked);
+                                cx.notify();
+                            },
+                        )),
+                    )
                     .into_any_element();
             }
             _ => {
@@ -509,6 +527,13 @@ impl Launcher {
                     .into_any_element();
             }
         };
+        if listed.is_empty() {
+            return shell::text(night::UI, c(n.muted))
+                .child(tr(
+                    "This loader has no builds for the selected Minecraft version.",
+                ))
+                .into_any_element();
+        }
         let row = |id: String, label: String, note: String, on: bool, pick: Option<String>| {
             shell::row(id, on, &t)
                 .flex_none()
@@ -540,7 +565,7 @@ impl Launcher {
             choice.loader_version.is_none(),
             None,
         )];
-        rows.extend(listed.iter().take(ROWS).map(|l| {
+        rows.extend(listed.iter().take(choice.loader_rows).map(|l| {
             let note = if l.stable {
                 String::new()
             } else {
@@ -565,6 +590,16 @@ impl Launcher {
             .border_1()
             .border_color(alpha(n.stroke, n.stroke_alpha))
             .children(rows)
+            .when(listed.len() > choice.loader_rows, |d| {
+                d.child(
+                    button("loader-more", "Show more versions", Kind::Ghost, &t).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.change(|j| j.loader_rows = j.loader_rows.saturating_add(ROWS));
+                            cx.notify();
+                        }),
+                    ),
+                )
+            })
             .into_any_element()
     }
 }

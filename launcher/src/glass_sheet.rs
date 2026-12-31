@@ -210,7 +210,7 @@ impl Launcher {
                 None => false,
             },
             horizon: (d.java.kind == NewKind::Horizon).then(|| (d.pin.clone(), d.channel)),
-            plays: self.draft_plays(saved).unwrap_or_else(|| Plays::of(saved)),
+            plays: self.draft_plays().unwrap_or_else(|| Plays::of(saved)),
             java: (
                 self.servers.value(Field::JavaHome).trim().to_string(),
                 self.servers.value(Field::JavaArgs).trim().to_string(),

@@ -1,4 +1,9 @@
-## Horizon Offline 0.7.6
+## Horizon Offline 0.7.7
+
+- **Play**, **Library**, **Servers** and **Appearance** live in a fixed sidebar. Library contains mods, packs and Horizon builds. The pixel scenery stays on Play.
+- **Servers** separates joining from hosting. A host has one **Player access** control with **Verified**, **Verified + guests** and **Offline** choices. The Host screen shows which engine the chosen mode uses.
+- **Appearance → SKlauncher gallery** previews a public Xyrios skin or cape link before applying it to a Horizon profile. Public profile lookup and saved looks have their own views.
+- **New instance → Modded** and the instance editor let you pick the exact Fabric, Quilt, Forge or NeoForge build after choosing Minecraft. Each list comes from the loader's version service.
 
 - Set up Microsoft sign-in on desktop under **Settings → Accounts** with an approved Application
   (client) ID. Desktop and native iOS builds can also receive the ID from **launcher compile**.
@@ -41,4 +46,4 @@ Extract the entire desktop archive so the launcher can find its game and server 
 
 The release includes `SHA256SUMS` and a build information archive for each mobile app. See [Mobile installation and sources](https://github.com/mxsynry/cracked-horizon/blob/main/docs/mobile-builds.md).
 
-Run **launcher compile** to build desktop and mobile packages. A push to `main` or a matching version tag such as `launcher-v0.7.6` publishes a new version after every required package passes and the workflow verifies its checksums. Use **Run workflow** on `main` to prepare a draft.
+Run **launcher compile** to build desktop and mobile packages. A push to `main` or a matching version tag such as `launcher-v0.7.7` publishes a new version after every required package passes and the workflow verifies its checksums. Use **Run workflow** on `main` to prepare a draft.

@@ -1,6 +1,12 @@
 
 ## Earlier Horizon Offline bundles
 
+### 0.7.6
+
+- Added desktop Modrinth and CurseForge browsing for Java content, compatible file selection, Java runtime management and automatic repair of incomplete installations.
+- Added a mixed hosting mode with verified identities and separate guests. The desktop official server entry installs the current signed Horizon client.
+- Added automatic releases after desktop and mobile packaging succeeds and made Performance mode the default on older Windows builds.
+
 ### 0.7.5
 
 - Xbox-only Microsoft accounts display the gamertag and can keep a local player name, skin and cape.
@@ -43,5 +49,6 @@
 ## Launcher references
 
 - FreeSM's 37 published release notes were reviewed, from 7.2 through 3.1.0. Its Java discovery, pack recovery and account tools informed this work. [FreeSM releases](https://github.com/FreesmTeam/FreesmLauncher/releases)
-- Hotwire and Modrinth Extras informed the compatible-version picker and installation inside the active instance. [Hotwire](https://modrinth.com/mod/irenehotwire) · [Modrinth Extras](https://github.com/creeperkatze/modrinth-extras)
+- Hotwire documents an in-game catalog and runtime Fabric changes. Its license restricts use by client projects. [Hotwire source and license](https://github.com/dearIrene/hotwire-public)
+- Modrinth Extras demonstrates actions on search cards and download profiles that set Minecraft and the loader. Horizon uses the selected instance as the target for its own compatible-file installer. [Modrinth Extras source and screenshots](https://github.com/creeperkatze/modrinth-extras)
 - SKlauncher informed the launcher feature checklist for Java management, mod content and offline instances. [SKlauncher](https://skmedix.pl/)

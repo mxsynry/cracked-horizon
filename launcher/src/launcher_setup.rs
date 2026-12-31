@@ -91,7 +91,6 @@ impl Launcher {
             behind: Page::Play,
             switches: 0,
             content_scroll: Scrollbar::default(),
-            nav_strip: nav_strip::NavStrip::default(),
             settings_pane: gpui::ScrollHandle::new(),
             settings_query: line_edit::LineEdit::new(String::new(), 80, 40),
             java_manager: Default::default(),
@@ -473,6 +472,9 @@ impl Launcher {
         self.storage_counting = None;
         self.storage_visit += 1;
         self.wardrobe_reload |= matches!(page, Page::Wardrobe | Page::Shop);
+        if page == Page::Appearance && self.page.workspace() != Page::Appearance {
+            self.skin = None;
+        }
         // The glass look's Settings is a dialog over the page: opening or closing it keeps the
         // page under it as it was (its scroll, no fade).
         let dialog = self.theme.glass

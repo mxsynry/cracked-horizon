@@ -286,12 +286,16 @@ impl Launcher {
                 cx.notify();
             }),
         ));
-        let actions = actions.child(tab_action("horizonx-host", "HorizonX", &t).on_click(
-            cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.go(Page::Servers);
-                cx.notify();
-            }),
-        ));
+        let actions = actions.when(self.page != Page::Servers, |d| {
+            d.child(
+                tab_action("horizonx-host", "Host a server", &t).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.open_hosting();
+                        cx.notify();
+                    },
+                )),
+            )
+        });
         let mut section = div()
             .flex()
             .flex_col()

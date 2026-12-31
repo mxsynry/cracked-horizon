@@ -167,7 +167,7 @@ impl Launcher {
                 .child(tr("Manage accounts"))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.account_menu = false;
-                    this.go(Page::Settings);
+                    this.open_accounts();
                     cx.notify();
                 })),
         );
@@ -281,7 +281,6 @@ impl Launcher {
                 &t,
             ));
         }
-        rows = rows.children(self.skin_panel(cx));
         if let Some(made_up) = self.offline_name.clone() {
             let plays = now == Player::GameName;
             let dressed = made_up.clone();

@@ -3,9 +3,7 @@
 //! loaders, each with its logo, as many as `loaders::Kind` knows.
 use super::*;
 use crate::glass_ui::{self as ui, white};
-use glass_instance::{
-    choice, choice_text, letter_tile, list_box, list_choice, loaders, section, tick, tile_image,
-};
+use glass_instance::{list_box, list_choice, loaders, section, tick};
 use horizon_launcher::instances::{self, Instance, Plays, Unkept};
 use horizon_launcher::loaders::Loader;
 use horizon_launcher::minecraft_versions::Kind as VersionKind;
@@ -161,76 +159,62 @@ impl Launcher {
         )
     }
 
-    /// The loaders, four across from 1280 px, else two; then what Create installs.
+    /// The loader and its exact build for the selected Minecraft version.
     pub(super) fn loader_choice(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let now = self.draft_loader();
-        let minecraft = self.draft_minecraft().unwrap_or_else(|| "…".into());
-        let mut grid = div()
-            .grid()
-            .grid_cols(if self.window_width >= 1280. { 4 } else { 2 })
-            .gap(px(10.));
-        for loader in loaders() {
-            let logo = match self.loader_logo(loader.id(), 40.) {
-                Some(image) => tile_image(image, 40.),
-                None => letter_tile(white(fill::BUTTON), loader.name(), 40.).into_any_element(),
-            };
-            let note = match loader.id() {
-                "fabric" => tr("Light and fast to update"),
-                "quilt" => tr("Fabric mods run here too"),
-                "neoforge" => tr("The big modpacks' home"),
-                "forge" => tr("For older packs"),
-                _ => "",
-            };
-            grid = grid.child(
-                choice(format!("loader-{}", loader.id()), loader == now, &t)
-                    .flex_col()
-                    .items_start()
-                    .gap(px(12.))
-                    .p(px(16.))
-                    .min_w_0()
-                    .child(logo)
-                    .child(choice_text(loader.name(), note))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.change(|j| j.loader = loader);
-                        cx.notify();
-                    })),
-            );
+        let minecraft = self.draft_minecraft();
+        if let Some(version) = &minecraft {
+            self.ask_loader_versions(version, cx);
         }
-        section(
-            tr("Loader").into(),
-            None,
-            div().flex().flex_col().child(grid).child(
-                ui::text(13., FontWeight::NORMAL, ink::FAINT)
-                    .mt(px(10.))
-                    .child(trf(
-                        "Installs the newest stable {loader} for Minecraft {version}.",
-                        &[("loader", now.name()), ("version", &minecraft)],
-                    )),
-            ),
-        )
+        let Some(draft) = self
+            .instances
+            .dialog
+            .as_ref()
+            .map(|dialog| dialog.java.clone())
+        else {
+            return div();
+        };
+        let options: Vec<_> = loaders()
+            .into_iter()
+            .map(|kind| (kind, kind.name()))
+            .collect();
+        let weak = cx.entity().downgrade();
+        let kinds = segments(
+            "loader-kind",
+            &options,
+            draft.loader,
+            &t,
+            move |kind, _, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.change(|j| j.loader = kind);
+                    cx.notify();
+                });
+            },
+        );
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(10.))
+            .child(kinds);
+        if minecraft.is_some() {
+            body = body
+                .child(ui::text(13., FontWeight::MEDIUM, ink::SOFT).child(tr("Loader version")))
+                .child(div().w_full().child(self.loader_version_list(&draft, cx)));
+        }
+        section(tr("Loader").into(), None, body)
     }
 
-    /// What the dialog has `editing` play: Horizon, or a Java game with its loader. The loader
-    /// keeps its version while its kind and Minecraft stay; a new one's (empty here) is the
-    /// newest stable, asked of its service on Save.
-    pub(super) fn draft_plays(&self, editing: &Instance) -> Option<Plays> {
+    /// The game and loader selection. Save resolves an automatic loader version.
+    pub(super) fn draft_plays(&self) -> Option<Plays> {
         let d = self.instances.dialog.as_ref()?;
         if d.java.kind == NewKind::Horizon {
             return Some(Plays::Horizon);
         }
         let minecraft = self.draft_minecraft()?;
-        let loader = (d.java.kind == NewKind::Modded).then(|| {
-            editing
-                .java
-                .as_ref()
-                .filter(|j| j.minecraft == minecraft)
-                .and_then(|j| j.loader.clone())
-                .filter(|l| l.kind == d.java.loader)
-                .unwrap_or(Loader {
-                    kind: d.java.loader,
-                    version: String::new(),
-                })
+        let loader = (d.java.kind == NewKind::Modded).then(|| Loader {
+            kind: d.java.loader,
+            version: d.java.loader_version.clone().unwrap_or_default(),
         });
         Some(Plays::Java { minecraft, loader })
     }
@@ -238,7 +222,7 @@ impl Launcher {
     /// Before Save switches what `editing` plays: what can't keep working. Nothing in its folder
     /// is deleted or changed.
     pub(super) fn switch_notice(&self, editing: &Instance) -> Option<Div> {
-        let to = self.draft_plays(editing)?;
+        let to = self.draft_plays()?;
         if to == Plays::of(editing) {
             return None;
         }

@@ -60,6 +60,7 @@ pub(super) enum Field {
     OfflineName,
     MicrosoftClientId,
     SkinUsername,
+    SkinGalleryLink,
     AccountPlayerName,
     AccountHostNickname,
     FriendName,
@@ -236,6 +237,7 @@ impl Servers {
 pub(super) struct Servers {
     list: Vec<Entry>,
     loaded: bool,
+    workspace: Workspace,
     pub(super) open: Option<PathBuf>,
     tab: Tab,
     statuses: HashMap<PathBuf, Status>,
@@ -292,6 +294,19 @@ pub(super) struct Servers {
     rx: Receiver<Event>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Workspace {
+    Join,
+    Host,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Access {
+    Verified,
+    Guests,
+    Offline,
+}
+
 impl Servers {
     pub(super) fn new() -> Self {
         let (tx, rx) = channel();
@@ -300,6 +315,11 @@ impl Servers {
         Self {
             list: Vec::new(),
             loaded: false,
+            workspace: if std::env::var("HORIZON_LAUNCHER_PAGE").as_deref() == Ok("horizonx") {
+                Workspace::Host
+            } else {
+                Workspace::Join
+            },
             open: None,
             tab: Tab::Overview,
             statuses: HashMap::new(),
@@ -531,7 +551,13 @@ impl Launcher {
         });
     }
 
+    pub(super) fn open_hosting(&mut self) {
+        self.servers.workspace = Workspace::Host;
+        self.go(Page::Servers);
+    }
+
     pub(super) fn open_server(&mut self, dir: PathBuf) {
+        self.servers.workspace = Workspace::Host;
         if self.servers.open.as_ref() == Some(&dir) {
             return;
         }
@@ -562,13 +588,18 @@ impl Launcher {
     pub(super) fn servers_tick(&mut self) -> bool {
         // The glass page shows how friends reach the server beside it, whatever the tab.
         let overview = self.page == Page::Servers
+            && self.servers.workspace == Workspace::Host
             && self.servers.open.is_some()
             && (self.servers.tab == Tab::Overview || self.theme.glass);
         let mut changed = self.internet_tick(overview);
         while let Ok(event) = self.servers.rx.try_recv() {
             changed |= self.servers_event(event);
         }
-        if self.page != Page::Servers || self.servers.polling || !self.servers.loaded {
+        if self.page != Page::Servers
+            || self.servers.workspace != Workspace::Host
+            || self.servers.polling
+            || !self.servers.loaded
+        {
             return changed;
         }
         let every = if self.servers.open.is_some() {
@@ -1291,6 +1322,7 @@ impl Launcher {
                         this.save_instance(cx)
                     }
                     Key::Enter if f == Field::SkinUsername => this.find_skin(cx),
+                    Key::Enter if f == Field::SkinGalleryLink => this.find_gallery_look(cx),
                     Key::Enter => this.field_enter(f),
                     Key::Escape => {
                         this.servers.confirm_delete = false;
@@ -1359,6 +1391,7 @@ impl Launcher {
             | Field::ConsoleSearch
             | Field::WardrobeSearch
             | Field::SkinUsername
+            | Field::SkinGalleryLink
             | Field::AccountPlayerName
             | Field::AccountHostNickname
             | Field::JavaArgs
@@ -1483,6 +1516,66 @@ impl Launcher {
 
     pub(super) fn servers_page(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
+        let weak = cx.entity().downgrade();
+        let views = segments(
+            "server-workspace",
+            &[(Workspace::Join, "Join"), (Workspace::Host, "Host")],
+            self.servers.workspace,
+            &t,
+            move |workspace, _, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.servers.workspace = workspace;
+                    this.content_scroll = Scrollbar::default();
+                    cx.notify();
+                });
+            },
+        );
+        let body = match self.servers.workspace {
+            Workspace::Join => self
+                .multiplayer_section(cx)
+                .map(|(actions, list)| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(16.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(text(theme::HEADING).child(tr("Saved servers")))
+                                .child(actions),
+                        )
+                        .child(list)
+                })
+                .unwrap_or_else(|| {
+                    text(theme::UI)
+                        .text_color(t.ink_soft)
+                        .child(tr("Select an instance to join a server."))
+                }),
+            Workspace::Host => self.hosted_servers_page(cx),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .pt(px(18.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(text(theme::DISPLAY).child(tr("Servers")))
+                    .child(views),
+            )
+            .child(body)
+    }
+
+    fn hosted_servers_page(&mut self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
         if !self.servers.loaded {
             self.servers.list = servers::list();
             self.servers.modes.clear();
@@ -1501,12 +1594,6 @@ impl Launcher {
             }
             self.servers.open = None;
         }
-        let header = page_header(
-            "HorizonX",
-            "Host a world for your friends on this computer. Create one, press Start, and give them \
-             the address.",
-            &t,
-        );
         let actions = div()
             .flex()
             .items_center()
@@ -1533,8 +1620,7 @@ impl Launcher {
         let mut page = div()
             .flex()
             .flex_col()
-            .gap(px(32.))
-            .child(header)
+            .gap(px(24.))
             .child(self.horizonx_panel(cx))
             .child(actions);
         if let Some(p) = self
@@ -2639,28 +2725,31 @@ impl Launcher {
             .setting("proxy", "allow_guests")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let offline_switch = switch("offline-mode", !accounts, &t)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if guests {
+        let access = match (accounts, guests) {
+            (false, _) => Access::Offline,
+            (true, false) => Access::Verified,
+            (true, true) => Access::Guests,
+        };
+        let weak = cx.entity().downgrade();
+        let access_picker = segments(
+            "server-access",
+            &[
+                (Access::Verified, "Verified"),
+                (Access::Guests, "Verified + guests"),
+                (Access::Offline, "Offline"),
+            ],
+            access,
+            &t,
+            move |mode, _, cx| {
+                let _ = weak.update(cx, |this, cx| {
                     this.set_settings([
-                        ("proxy.allow_guests", false.to_string()),
-                        ("server.online_mode", (!accounts).to_string()),
+                        ("server.online_mode", (mode != Access::Offline).to_string()),
+                        ("proxy.allow_guests", (mode == Access::Guests).to_string()),
                     ]);
-                } else {
-                    this.set_setting("server.online_mode", (!accounts).to_string());
-                }
-                cx.notify();
-            }))
-            .into_any_element();
-        let guest_switch = switch("guest-access", guests, &t)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.set_settings([
-                    ("server.online_mode", true.to_string()),
-                    ("proxy.allow_guests", (!guests).to_string()),
-                ]);
-                cx.notify();
-            }))
-            .into_any_element();
+                    cx.notify();
+                });
+            },
+        );
         let live = if running {
             tr("Applies at once.")
         } else {
@@ -2738,26 +2827,13 @@ impl Launcher {
                 ),
             )
             .child(self.setting_row(
-                "Allow offline players",
-                if guests {
-                    format!("{} {later}", tr("Turning this on switches the whole server to offline play."))
-                } else if accounts {
-                    format!(
-                        "{} {later}",
-                        tr("Players need a valid Minecraft session to join.")
-                    )
-                } else {
-                    format!(
-                        "{} {later}",
-                        tr("Player names are not verified. Turn on the whitelist for a private server.")
-                    )
-                },
-                offline_switch,
-            ))
-            .child(self.setting_row(
-                "Allow guests alongside verified accounts",
-                format!("{} {later}", tr("Players with a Minecraft session keep their account. Horizon guests get their own player identity.")),
-                guest_switch,
+                "Player access",
+                format!("{} {later}", match access {
+                    Access::Verified => tr("Players need a valid Minecraft session to join."),
+                    Access::Guests => tr("Horizon guests can join without signing in. Verified players keep their account identity."),
+                    Access::Offline => tr("A valid player name is enough. Server admission rules still apply."),
+                }),
+                access_picker.into_any_element(),
             ))
             .child(self.background_row(cx))
             .child(self.delete_server_section(status, cx));

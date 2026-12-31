@@ -1,4 +1,4 @@
-//! Settings > Accounts appearance editor for local looks and signed-in Minecraft profiles.
+//! The appearance workspace for local looks and signed-in Minecraft profiles.
 #[path = "skin_profile.rs"]
 mod profile;
 #[path = "skin_catalog.rs"]
@@ -6,12 +6,26 @@ mod skin_catalog;
 use super::*;
 use crate::servers_page::Field;
 use gpui::RenderImage;
-use horizon_launcher::skins::{self, Model, Provider};
+use horizon_launcher::skins::{self, Model, Provider, RemoteLook};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// A baked preview, or None without one.
 type Preview = Option<Arc<RenderImage>>;
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum LookSource {
+    #[default]
+    Profile,
+    Gallery,
+    Saved,
+}
+
+struct FoundLook {
+    provider: &'static str,
+    title: String,
+    look: RemoteLook,
+}
 
 #[derive(Default)]
 pub(super) struct SkinPanel {
@@ -22,42 +36,97 @@ pub(super) struct SkinPanel {
     /// What the last choice did, or why not.
     note: Option<Result<String, String>>,
     browser: skin_catalog::Browser,
+    source: LookSource,
     provider: Provider,
     lookup: Option<u64>,
+    found: Option<FoundLook>,
     profile: profile::Editor,
 }
 
 /// Points per skin texel in the preview.
-const TEXEL: f32 = 6.;
+const TEXEL: f32 = 5.;
 
 impl Launcher {
     pub(super) fn open_skin(&mut self, name: String) {
-        self.open_look(name.clone(), name);
+        self.go(Page::Appearance);
+        self.select_look(name.clone(), name);
     }
 
     pub(super) fn open_account_appearance(&mut self, uuid: &str) {
-        if let Some(account) = self
+        if let Some((key, name)) = self
             .accounts
             .accounts
             .iter()
             .find(|account| account.uuid == uuid)
+            .map(|account| (account.uuid.clone(), account.name.clone()))
         {
-            self.open_look(account.uuid.clone(), account.name.clone());
+            self.go(Page::Appearance);
+            self.select_look(key, name);
         }
     }
 
-    fn open_look(&mut self, key: String, name: String) {
-        self.skin = match self.skin.take() {
-            Some(p) if p.key == key => None,
-            _ => {
-                self.servers.text(Field::SkinUsername).set(name);
-                Some(SkinPanel {
-                    key,
-                    browser: skin_catalog::Browser::load(),
-                    ..SkinPanel::default()
-                })
+    fn select_look(&mut self, key: String, name: String) {
+        if self.skin.as_ref().is_some_and(|panel| panel.key == key) {
+            return;
+        }
+        self.servers.text(Field::SkinUsername).set(name);
+        self.servers.text(Field::SkinGalleryLink).set(String::new());
+        self.skin = Some(SkinPanel {
+            key,
+            browser: skin_catalog::Browser::load(),
+            ..SkinPanel::default()
+        });
+    }
+
+    pub(super) fn appearance_page(&mut self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        if self
+            .skin
+            .as_ref()
+            .is_none_or(|panel| !self.accounts.can_edit_look(&panel.key))
+        {
+            let player = match self.accounts.player() {
+                account::Player::Microsoft(id) => Some(id),
+                account::Player::Offline(name) => Some(name),
+                account::Player::GameName => self.accounts.generated_name(),
+            };
+            if let Some(key) = player {
+                let name = self.appearance_name(&key);
+                self.select_look(key, name);
             }
-        };
+        }
+        let header = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .child(text(theme::DISPLAY).child(tr("Appearance")))
+            .child(
+                button(
+                    "manage-appearance-accounts",
+                    "Manage accounts",
+                    Kind::Ghost,
+                    &t,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.open_accounts();
+                    cx.notify();
+                })),
+            );
+        let panel = self.skin_panel(cx).unwrap_or_else(|| {
+            text(theme::UI)
+                .text_color(t.ink_soft)
+                .child(tr("Add an offline name or sign in to customize a player."))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(px(16.))
+            .pt(px(18.))
+            .child(header)
+            .child(panel)
     }
 
     fn appearance_name(&self, key: &str) -> String {
@@ -153,55 +222,106 @@ impl Launcher {
         }
     }
 
-    /// Fetches an optional look off the UI thread; a deleted player never receives the result.
     pub(super) fn find_skin(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &self.skin else {
+            return;
+        };
+        let provider = panel.provider;
+        let username = self.servers.value(Field::SkinUsername).trim();
+        let username = if username.is_empty() {
+            self.appearance_name(&panel.key)
+        } else {
+            username.to_owned()
+        };
+        self.preview_look(
+            provider.name(),
+            username.clone(),
+            move || skins::fetch(provider, &username),
+            cx,
+        );
+    }
+
+    pub(super) fn find_gallery_look(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &self.skin else {
+            return;
+        };
+        let key = self.accounts.resolved_look_key(&panel.key);
+        let model = self.accounts.look(key).model;
+        let url = self.servers.value(Field::SkinGalleryLink).trim().to_owned();
+        self.preview_look(
+            "Xyrios",
+            "Xyrios".into(),
+            move || skins::xyrios::fetch(&url, model),
+            cx,
+        );
+    }
+
+    fn preview_look(
+        &mut self,
+        provider: &'static str,
+        title: String,
+        fetch: impl FnOnce() -> Result<RemoteLook, String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         static LOOKUPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let Some(panel) = self.skin.as_mut().filter(|panel| panel.lookup.is_none()) else {
             return;
         };
-        let key = panel.key.clone();
-        let provider = panel.provider;
         let lookup = LOOKUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let username = self.servers.value(Field::SkinUsername).trim().to_owned();
         panel.lookup = Some(lookup);
         panel.note = None;
-        let name = self.appearance_name(&key);
-        let username = if username.is_empty() {
-            name.clone()
-        } else {
-            username
-        };
-        let source = username.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { skins::fetch(provider, &username) });
+        panel.found = None;
+        panel.seen = None;
+        let task = cx.background_executor().spawn(async move { fetch() });
         cx.spawn(async move |this, cx| {
             let fetched = task.await;
             let _ = this.update(cx, |this, cx| {
-                if this
-                    .skin
-                    .as_ref()
-                    .is_none_or(|panel| panel.lookup != Some(lookup))
-                {
+                let Some(panel) = this.skin.as_mut().filter(|p| p.lookup == Some(lookup)) else {
                     return;
-                }
-                let done = fetched.and_then(|remote| {
-                    this.edit_look(|dir, key, look| skins::keep_remote(dir, key, &remote, &look))?;
-                    this.archive_look(&source, remote.has_skin(), remote.has_cape())?;
-                    Ok(trf(
-                        "Imported a {provider} look for {name}.",
-                        &[("provider", provider.name()), ("name", &name)],
-                    ))
-                });
-                if let Some(panel) = &mut this.skin {
-                    panel.lookup = None;
-                    panel.note = Some(done);
-                    panel.seen = None;
+                };
+                panel.lookup = None;
+                panel.seen = None;
+                match fetched {
+                    Ok(look) => {
+                        panel.found = Some(FoundLook {
+                            provider,
+                            title,
+                            look,
+                        })
+                    }
+                    Err(error) => panel.note = Some(Err(error)),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn apply_preview(&mut self) {
+        let Some(card) = self.skin.as_mut() else {
+            return;
+        };
+        let Some(found) = card.found.take() else {
+            return;
+        };
+        let key = card.key.clone();
+        let done =
+            self.edit_look(|dir, key, look| skins::keep_remote(dir, key, &found.look, &look));
+        let applied = done.is_ok();
+        let name = self.appearance_name(&key);
+        let note = done.and_then(|()| {
+            self.archive_look(&found.title, found.look.has_skin(), found.look.has_cape())?;
+            Ok(trf(
+                "Imported a {provider} look for {name}.",
+                &[("provider", found.provider), ("name", &name)],
+            ))
+        });
+        if let Some(card) = &mut self.skin {
+            if !applied {
+                card.found = Some(found);
+            }
+            card.note = Some(note);
+        }
     }
 
     fn previews(&mut self) -> (Preview, Preview) {
@@ -218,47 +338,80 @@ impl Launcher {
         let look = self.accounts.look(key);
         let (skin_file, cape_file) = skins::files(&skins::dir(), key);
         let read = |f: &PathBuf| std::fs::read(f).ok();
-        let skin = read(&skin_file)
-            .filter(|_| look.skin)
-            .and_then(|b| skins::read_skin(&b).ok())
-            .map(|png| art::bake(&skins::front(&png, look.model), 16, 32, TEXEL, scale));
-        let cape = read(&cape_file)
-            .filter(|_| look.cape)
-            .and_then(|b| skins::read_cape(&b).ok())
-            .map(|png| art::bake(&skins::cape_front(&png), 10, 16, TEXEL, scale));
+        let preview_skin = |bytes: &[u8], model| {
+            skins::read_skin(bytes)
+                .ok()
+                .map(|png| art::bake(&skins::front(&png, model), 16, 32, TEXEL, scale))
+        };
+        let preview_cape = |bytes: &[u8]| {
+            skins::read_cape(bytes)
+                .ok()
+                .map(|png| art::bake(&skins::cape_front(&png), 10, 16, TEXEL, scale))
+        };
+        let found = panel.found.as_ref().map(|candidate| &candidate.look);
+        let skin = found
+            .and_then(RemoteLook::skin_png)
+            .and_then(|(bytes, model)| preview_skin(bytes, model))
+            .or_else(|| {
+                read(&skin_file)
+                    .filter(|_| look.skin)
+                    .and_then(|b| preview_skin(&b, look.model))
+            });
+        let cape = found
+            .and_then(RemoteLook::cape_png)
+            .and_then(preview_cape)
+            .or_else(|| {
+                read(&cape_file)
+                    .filter(|_| look.cape)
+                    .and_then(|b| preview_cape(&b))
+            });
         panel.seen = Some((scale, skin.clone(), cape.clone()));
         (skin, cape)
     }
 
-    /// The panel, under the offline names while open.
-    pub(super) fn skin_panel(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+    fn skin_panel(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         let t = self.theme;
-        let key = self.skin.as_ref()?.key.clone();
+        let panel = self.skin.as_ref()?;
+        let key = panel.key.clone();
         if !self.accounts.can_edit_look(&key) {
             self.skin = None;
             return None;
         }
         let name = self.appearance_name(&key);
         let look = self.accounts.look(self.accounts.resolved_look_key(&key));
+        let source = panel.source;
+        let pending = panel.found.is_some();
+        let note = panel.note.clone();
         let (skin, cape) = self.previews();
-        let frame = |w: f32, h: f32, image: Preview, empty: &'static str| {
+        let tile = |image: Preview, title: &'static str, empty: &'static str, height| {
+            let body = match image {
+                Some(img) => gpui::img(img)
+                    .h(px(height - 16.))
+                    .object_fit(gpui::ObjectFit::Contain)
+                    .into_any_element(),
+                None => text(theme::CAPTION)
+                    .text_color(t.muted)
+                    .child(tr(empty))
+                    .into_any_element(),
+            };
             div()
                 .flex()
-                .flex_none()
+                .flex_1()
+                .flex_col()
                 .items_center()
-                .justify_center()
-                .w(px(w + 24.))
-                .h(px(h + 24.))
-                .bg(t.well)
-                .border_2()
-                .border_color(t.outline)
-                .child(match image {
-                    Some(i) => gpui::img(i).w(px(w)).h(px(h)).into_any_element(),
-                    None => text(theme::CAPTION)
-                        .text_color(t.muted)
-                        .child(tr(empty))
-                        .into_any_element(),
-                })
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w_full()
+                        .h(px(height))
+                        .bg(t.well)
+                        .rounded(px(6.))
+                        .child(body),
+                )
+                .child(text(theme::CAPTION).text_color(t.ink_soft).child(tr(title)))
         };
         let weak = cx.entity().downgrade();
         let model = segments(
@@ -268,7 +421,7 @@ impl Launcher {
             &t,
             move |m, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
-                    if let Err(error) = this.save_look(|l| l.model = m) {
+                    if let Err(error) = this.save_look(|look| look.model = m) {
                         if let Some(panel) = &mut this.skin {
                             panel.note = Some(Err(error));
                         }
@@ -277,40 +430,169 @@ impl Launcher {
                 });
             },
         );
-        let pick = |id: &'static str, label: &'static str, cape: bool, cx: &mut Context<Self>| {
-            button(id, label, Kind::Secondary, &t).on_click(cx.listener(
-                move |this, _: &ClickEvent, _, cx| {
-                    this.choose_look_file(cape, cx);
-                    cx.notify();
-                },
-            ))
+        let pick = |id, label, cape, cx: &mut Context<Launcher>| {
+            button(id, label, Kind::Secondary, &t).on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.choose_look_file(cape, cx)),
+            )
         };
-        let drop = |id: &'static str, label: &'static str, cape: bool, cx: &mut Context<Self>| {
+        let drop = |id, label, cape, cx: &mut Context<Launcher>| {
             button(id, label, Kind::Ghost, &t).on_click(cx.listener(
                 move |this, _: &ClickEvent, _, cx| {
-                    if let Err(error) = this.save_look(|l| match cape {
-                        false => l.skin = false,
-                        true => l.cape = false,
-                    }) {
-                        if let Some(panel) = &mut this.skin {
-                            panel.note = Some(Err(error));
+                    let result = this.save_look(|look| {
+                        if cape {
+                            look.cape = false;
+                        } else {
+                            look.skin = false;
                         }
+                    });
+                    if let (Err(error), Some(panel)) = (result, this.skin.as_mut()) {
+                        panel.note = Some(Err(error));
                     }
                     cx.notify();
                 },
             ))
         };
-        let mut skin_buttons = div().flex().flex_wrap().gap(px(6.)).child(pick(
-            "skin-choose",
-            "Choose a skin…",
-            false,
-            cx,
-        ));
-        if look.skin {
-            skin_buttons = skin_buttons.child(drop("skin-remove", "Default skin", false, cx));
+        let actions = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.))
+            .child(pick("skin-choose", "Skin PNG…", false, cx))
+            .child(pick("cape-choose", "Cape PNG…", true, cx))
+            .when(look.skin, |d| {
+                d.child(drop("skin-remove", "Default skin", false, cx))
+            })
+            .when(look.cape, |d| {
+                d.child(drop("cape-remove", "No cape", true, cx))
+            });
+        let mut share = div().flex().flex_wrap().gap(px(6.)).child(
+            button("look-import", "Import look…", Kind::Ghost, &t)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.import_look(cx))),
+        );
+        if look.skin || look.cape {
+            let player = name.clone();
+            share = share.child(button("look-export", "Export look…", Kind::Ghost, &t)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.export_look(cx))))
+                .child(button("skin-share", "Copy look", Kind::Ghost, &t)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        let result = horizon_launcher::local_friends::share_profile(&this.accounts, &player, &key)
+                            .map(|code| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
+                                #[cfg(target_os = "linux")]
+                                sync_system_clipboard(code);
+                                tr("Copied your name, skin and cape. Your friend can use Paste look under Local friends.").into()
+                            });
+                        if let Some(panel) = &mut this.skin { panel.note = Some(result); }
+                        cx.notify();
+                    })));
         }
-        let provider = self.skin.as_ref()?.provider;
-        let busy = self.skin.as_ref().is_some_and(|p| p.lookup.is_some());
+        let wide = self.window_width >= 1160.;
+        let player = div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap(px(10.))
+            .p(px(14.))
+            .bg(t.panel)
+            .border_1()
+            .border_color(t.rule)
+            .rounded(px(8.))
+            .when(wide, |d| d.w(px(280.)))
+            .when(!wide, |d| d.w_full())
+            .child(text(theme::TITLE).child(name))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(tile(skin, "Skin", "Default skin", 176.))
+                    .child(tile(cape, "Cape", "No cape", 96.)),
+            )
+            .when(pending, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            button("use-look", "Apply look", Kind::Primary, &t).on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.apply_preview();
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(button("discard-look", "Cancel", Kind::Ghost, &t).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                if let Some(panel) = this.skin.as_mut() {
+                                    panel.found = None;
+                                    panel.seen = None;
+                                }
+                                cx.notify();
+                            }),
+                        )),
+                )
+            })
+            .when(!pending, |d| {
+                d.child(div().flex().child(model))
+                    .child(actions)
+                    .child(share)
+            });
+        let weak = cx.entity().downgrade();
+        let tabs = segments(
+            "look-source",
+            &[
+                (LookSource::Profile, "Public profiles"),
+                (LookSource::Gallery, "SKlauncher gallery"),
+                (LookSource::Saved, "Saved looks"),
+            ],
+            source,
+            &t,
+            move |source, _, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if let Some(panel) = &mut this.skin {
+                        panel.source = source;
+                        panel.lookup = None;
+                        panel.note = None;
+                    }
+                    cx.notify();
+                });
+            },
+        );
+        let source_body = match source {
+            LookSource::Profile => self.public_look(cx),
+            LookSource::Gallery => self.gallery_look(cx),
+            LookSource::Saved => self.skin_catalog(cx).unwrap_or_else(div),
+        };
+        let workspace = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap(px(12.))
+            .child(div().flex().child(tabs))
+            .child(source_body)
+            .children(note.map(|message| match message {
+                Ok(said) => text(theme::CAPTION).text_color(t.ink_soft).child(said),
+                Err(error) => text(theme::CAPTION).text_color(t.danger).child(error),
+            }))
+            .children(self.minecraft_profile_panel(cx));
+        Some(
+            div()
+                .flex()
+                .gap(px(18.))
+                .items_start()
+                .when(!wide, |d| d.flex_col().items_stretch())
+                .child(player)
+                .child(workspace),
+        )
+    }
+
+    fn public_look(&mut self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let Some(panel) = &self.skin else {
+            return div();
+        };
+        let provider = panel.provider;
+        let busy = panel.lookup.is_some();
         let weak = cx.entity().downgrade();
         let providers = segments(
             "skin-provider",
@@ -324,7 +606,7 @@ impl Launcher {
             &t,
             move |provider, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
-                    if let Some(panel) = this.skin.as_mut().filter(|p| p.lookup.is_none()) {
+                    if let Some(panel) = this.skin.as_mut().filter(|panel| panel.lookup.is_none()) {
                         panel.provider = provider;
                         panel.note = None;
                     }
@@ -334,128 +616,101 @@ impl Launcher {
         );
         let find = button(
             "skin-find",
-            if busy {
-                "Looking up…"
-            } else {
-                match provider {
-                    Provider::Ely => "Find on Ely.by",
-                    Provider::Minecraft => "Find on Minecraft",
-                    Provider::Laby => "Find on Laby.net",
-                    Provider::TLauncher => "Find on TLauncher",
-                }
-            },
+            if busy { "Looking up…" } else { "Preview" },
             Kind::Secondary,
             &t,
         );
         let find = if busy {
             disabled(find)
         } else {
-            find.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.find_skin(cx);
-                cx.notify();
-            }))
+            find.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.find_skin(cx)))
         };
-        let username = self.field(Field::SkinUsername, tr("Skin username"), 170., cx);
-        let manage = |id, label, url: &'static str| {
-            button(id, label, Kind::Ghost, &t).on_click(move |_, _, cx| cx.open_url(url))
-        };
-        skin_buttons = skin_buttons
-            .child(manage(
-                "skin-manage-ely",
-                "Customize on Ely.by",
-                horizon_addresses::ELY_SKIN_EDITOR,
-            ))
-            .child(manage(
-                "skin-manage-sk",
-                "SKlauncher skins",
-                horizon_addresses::SKLAUNCHER_SKINS,
-            ));
-        let mut cape_buttons = div().flex().flex_wrap().gap(px(6.)).child(pick(
-            "cape-choose",
-            "Choose a cape…",
-            true,
-            cx,
-        ));
-        if look.cape {
-            cape_buttons = cape_buttons.child(drop("cape-remove", "No cape", true, cx));
-        }
-        cape_buttons = cape_buttons.child(
-            button("look-import", "Import look…", Kind::Ghost, &t)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.import_look(cx))),
-        );
-        if look.skin || look.cape {
-            let player = name.clone();
-            let key = key.clone();
-            let share = button("skin-share", "Copy look", Kind::Secondary, &t);
-            cape_buttons = cape_buttons.child(share.on_click(cx.listener(
-                move |this, _: &ClickEvent, _, cx| {
-                    let code = horizon_launcher::local_friends::share_profile(&this.accounts, &player, &key);
-                    let result = code.map(|code| {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
-                        #[cfg(target_os = "linux")]
-                        sync_system_clipboard(code);
-                        tr("Copied your name, skin and cape. Your friend can use Paste look under Local friends.").to_string()
-                    });
-                    if let Some(panel) = this.skin.as_mut() {
-                        panel.note = Some(result);
-                    }
-                    cx.notify();
-                },
-            ))).child(button("look-export", "Export look…", Kind::Ghost, &t)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.export_look(cx))));
-        }
-        let note = self.skin.as_ref().and_then(|p| p.note.clone());
-        Some(
-            plate(&t)
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .px(px(16.))
-                .py(px(12.))
-                .when(!t.glass, |d| d.ml(px(40.)))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(16.))
-                        .child(frame(16. * TEXEL, 32. * TEXEL, skin, "Default"))
-                        .child(frame(10. * TEXEL, 16. * TEXEL, cape, "No cape"))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .items_start()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(10.))
-                                .child(
-                                    caps(trf("{name}'s skin", &[("name", &name)]))
-                                        .text_color(t.muted),
-                                )
-                                .child(providers)
-                                .child(div().flex().flex_wrap().items_center().gap(px(6.)).child(username).child(find))
-                                .child(skin_buttons)
-                                .child(model)
-                                .child(cape_buttons)
-                                .children(note.map(|n| match n {
-                                    Ok(said) => {
-                                        text(theme::CAPTION).text_color(t.muted).child(said)
-                                    }
-                                    Err(e) => text(theme::CAPTION).text_color(t.danger).child(e),
-                                })),
-                        ),
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(10.))
+            .child(providers)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(self.field(Field::SkinUsername, tr("Skin username"), 180., cx))
+                    .child(find),
+            )
+            .when(provider == Provider::Ely, |d| {
+                d.child(
+                    button("skin-manage-ely", "Customize on Ely.by", Kind::Ghost, &t)
+                        .on_click(|_, _, cx| cx.open_url(horizon_addresses::ELY_SKIN_EDITOR)),
                 )
-                .children(self.minecraft_profile_panel(cx))
-                .children(self.skin_catalog(cx))
-                .child(
-                    text(theme::CAPTION)
-                        .text_color(t.muted)
-                        .line_height(px(16.))
-                        .child(tr(
-                            "Local looks appear in Horizon on this device. Export a look to share its skin, cape and model.",
-                        )),
-                ),
-        )
+            })
+    }
+
+    fn gallery_look(&mut self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let busy = self
+            .skin
+            .as_ref()
+            .is_some_and(|panel| panel.lookup.is_some());
+        let preview = button(
+            "gallery-preview",
+            if busy { "Looking up…" } else { "Preview" },
+            Kind::Secondary,
+            &t,
+        );
+        let preview = if busy {
+            disabled(preview)
+        } else {
+            preview.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.find_gallery_look(cx)))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                text(theme::UI)
+                    .text_color(t.ink_soft)
+                    .child(tr("Paste a skin or cape link from the Xyrios gallery.")),
+            )
+            .child(
+                text(theme::CAPTION)
+                    .text_color(t.ink_soft)
+                    .child(tr("The import changes this Horizon profile.")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(self.field(Field::SkinGalleryLink, tr("Gallery link"), 320., cx))
+                    .child(preview),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(
+                        button("browse-gallery-skins", "Browse skins", Kind::Ghost, &t)
+                            .on_click(|_, _, cx| cx.open_url(horizon_addresses::XYRIOS_SKINS)),
+                    )
+                    .child(
+                        button("browse-gallery-capes", "Browse capes", Kind::Ghost, &t)
+                            .on_click(|_, _, cx| cx.open_url(horizon_addresses::XYRIOS_CAPES)),
+                    )
+                    .child(
+                        button(
+                            "skin-manage-sk",
+                            "Manage SKlauncher profile",
+                            Kind::Ghost,
+                            &t,
+                        )
+                        .on_click(|_, _, cx| cx.open_url(horizon_addresses::SKLAUNCHER_SKINS)),
+                    ),
+            )
     }
 
     fn import_look(&mut self, cx: &mut Context<Self>) {

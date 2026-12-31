@@ -481,10 +481,17 @@ With `[proxy]` on (below), the players stay connected through it.
 
 ### Behind the server's own proxy: `[proxy]`
 
-For a Horizon Offline host that welcomes both verified Minecraft accounts and guests, keep
-`server.online_mode = true` and set `proxy.allow_guests = true`. The launcher offers this as
-**Allow guests alongside verified accounts**. Restart the server after saving. Existing whitelist
-and ban rules still apply.
+Open **Servers → Host → Settings → Player access**. Restart the server after changing the mode.
+
+| Mode | Account requirements | Settings |
+| --- | --- | --- |
+| **Verified** | An active Minecraft Java session | `server.online_mode = true`, `proxy.allow_guests = false` |
+| **Verified + guests** | A verified account or a guest login from a compatible Horizon client | `server.online_mode = true`, `proxy.allow_guests = true` |
+| **Offline** | A valid player name | `server.online_mode = false`, `proxy.allow_guests = false` |
+
+The whitelist and bans apply in every mode. Offline mode accepts names without checking whether
+they belong to Minecraft accounts. Mixed access uses the bundled Horizon engine. Ordinary desktop
+hosting uses the bundled HorizonX engine when it is available and no custom engine is configured.
 
 A verified player keeps the account UUID, skin and equipped cape. A Horizon client can request a
 nickname for chat and the player list. The server keeps the account name for permissions and saved

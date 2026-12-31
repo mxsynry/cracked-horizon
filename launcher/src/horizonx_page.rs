@@ -14,25 +14,40 @@ impl Launcher {
             .setting("engine", "path")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        let guest = self
+            .servers
+            .setting("proxy", "allow_guests")
+            .and_then(Value::as_bool)
+            == Some(true);
+        let version = servers::engine::release().unwrap_or_default();
         let status = if selected.is_some_and(|e| e.host.is_some()) {
-            tr("Remote server · engine managed by its host")
+            tr("Remote server · engine managed by its host").into()
+        } else if guest {
+            tr("Horizon engine for guest access").into()
         } else if !configured.is_empty() && servers::engine::managed(configured) {
-            tr("HorizonX engine configured")
+            trf(
+                "HorizonX {version} · configured engine",
+                &[("version", version)],
+            )
         } else if !configured.is_empty() {
-            tr("Custom engine configured")
+            tr("Custom engine configured").into()
         } else if !horizonx::SUPPORTED {
             tr("HorizonX hosting is unavailable on this platform. You can still join servers.")
+                .into()
         } else if self.servers.engine_ready {
-            tr("HorizonX is the default engine for local servers.")
+            trf(
+                "HorizonX {version} · default engine",
+                &[("version", version)],
+            )
         } else {
-            tr("Horizon hosting · use the full desktop package to enable HorizonX.")
+            tr("Horizon hosting · use the full desktop package to enable HorizonX.").into()
         };
         let mut row = div()
             .flex()
             .items_center()
             .flex_wrap()
             .gap(px(8.))
-            .child(text(theme::UI).child(status))
+            .child(text(theme::CAPTION).text_color(t.ink_soft).child(status))
             .child(
                 button(
                     "server-friends",

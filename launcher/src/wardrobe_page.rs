@@ -1260,37 +1260,6 @@ impl Launcher {
                 )
             });
         let page = div().flex().flex_col().gap(px(24.)).child(header);
-        let mut page = page;
-        if !self.wardrobe_can_sync() {
-            if let Some(player) = self.wardrobe_account() {
-                let xbox = player.is_local_microsoft().then(|| player.uuid.clone());
-                let name = player.name;
-                let key = xbox.as_deref().unwrap_or(&name);
-                let open = self.skin.as_ref().is_some_and(|p| p.key == key);
-                let toggle = button(
-                    "wardrobe-looks",
-                    if open {
-                        "Close skins and capes"
-                    } else {
-                        "Skins and capes"
-                    },
-                    Kind::Primary,
-                    &t,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if let Some(uuid) = &xbox {
-                        this.open_account_appearance(uuid);
-                    } else {
-                        this.open_skin(name.clone());
-                    }
-                    cx.notify();
-                }));
-                page = page.child(div().flex().child(toggle));
-                if open {
-                    page = page.children(self.skin_panel(cx));
-                }
-            }
-        }
         let viewer = self.wardrobe_dress(cx);
         let search = self
             .field(Field::WardrobeSearch, tr("Search your cosmetics"), 280., cx)

@@ -9,23 +9,6 @@ impl Launcher {
     pub(crate) fn topbar(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let n = t.night;
-        let mut nav = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .flex_wrap()
-            .items_center()
-            .gap(px(4.));
-        for (page, label, _) in Page::in_top_bar(self.wardrobe_shown()) {
-            nav = nav.child(
-                shell::tab(format!("nav-{label}"), tr(label), self.page == page, &t).on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.go(page);
-                        cx.notify();
-                    }),
-                ),
-            );
-        }
         let (name, how) = self.who_plays();
         let face = self.player_head_key(&self.accounts.player(), &name);
         let picture = self.profile_heads.draw(Some(&face), 28., self.scale, &t);
@@ -101,7 +84,7 @@ impl Launcher {
             .pr(px(12.))
             .border_b_1()
             .border_color(plate::alpha(n.stroke, n.rule_alpha))
-            .child(nav)
+            .child(div().flex_1())
             .child(
                 div()
                     .ml_auto()
@@ -128,6 +111,26 @@ impl Launcher {
                 cx.notify();
             },
         ));
+        let routes = crate::workspace_nav::DESTINATIONS.map(|(page, name, icon, _)| {
+            shell::row(
+                format!("workspace-{name}"),
+                self.page.workspace() == page,
+                &t,
+            )
+            .h(px(38.))
+            .child(blocks::icon(icon, 17., t.ink_soft).relative())
+            .child(text(theme::UI).relative().child(tr(name)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.go(page);
+                cx.notify();
+            }))
+        });
+        let nav = div()
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .pb(px(10.))
+            .children(routes);
         let items = self.instance_items(heading, cx);
         let mut rows = items.len();
         let list = div()
@@ -395,6 +398,7 @@ impl Launcher {
             .pb(px(12.))
             .overflow_y_scroll()
             .children(brand)
+            .child(nav)
             .child(list)
             .child(foot)
     }

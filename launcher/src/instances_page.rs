@@ -346,6 +346,7 @@ impl Launcher {
                     .loader
                     .as_ref()
                     .map_or(horizon_launcher::loaders::Kind::Fabric, |l| l.kind),
+                loader_version: j.loader.as_ref().map(|l| l.version.clone()),
                 version: Some(j.minecraft.clone()),
                 ..Default::default()
             },
@@ -475,7 +476,7 @@ impl Launcher {
             .and_then(|id| self.instances.list.iter().find(|i| &i.id == id))
             .filter(|i| i.kind == InstanceKind::Own)
             .and_then(|i| {
-                self.draft_plays(i)
+                self.draft_plays()
                     .filter(|to| *to != instances::Plays::of(i))
             });
         // Maximum memory as the box holds it, typed or not; text that isn't a size stops Save.

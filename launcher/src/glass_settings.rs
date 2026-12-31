@@ -202,12 +202,16 @@ fn note(s: &str) -> Option<AnyElement> {
 }
 
 impl Launcher {
-    pub(crate) fn open_microsoft_setup(&mut self) {
-        self.owner_screen_open = false;
+    pub(super) fn open_accounts(&mut self) {
         self.go(Page::Settings);
-        self.init_microsoft_setup();
         self.settings_query.set(String::new());
         self.settings_pane.scroll_to_top_of_item(ACCOUNTS);
+    }
+
+    pub(crate) fn open_microsoft_setup(&mut self) {
+        self.owner_screen_open = false;
+        self.open_accounts();
+        self.init_microsoft_setup();
     }
 
     pub(super) fn glass_settings(&mut self, b: Built, cx: &mut Context<Self>) -> Div {

@@ -58,6 +58,10 @@ pub const ELY_SKINS: &str = "https://skinsystem.ely.by/skins/";
 pub const ELY_TEXTURES: &str = "https://skinsystem.ely.by/textures/";
 pub const ELY_SKIN_EDITOR: &str = "https://ely.by/skins/add";
 pub const SKLAUNCHER_SKINS: &str = "https://skmedix.pl/settings/customization";
+pub const XYRIOS_GALLERY: &str = "https://xyrios.com";
+pub const XYRIOS_TEXTURES: &str = "https://cdn.xyrios.com";
+pub const XYRIOS_SKINS: &str = "https://xyrios.com/minecraft/skins";
+pub const XYRIOS_CAPES: &str = "https://xyrios.com/minecraft/capes";
 pub const HORIZONX_RELEASES: &str = "https://github.com/SaphirePay/HorizonX/releases";
 pub const TLAUNCHER_TEXTURES: &str = "https://auth.tlauncher.org/skin/profile/texture/login/";
 

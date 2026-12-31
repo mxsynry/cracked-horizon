@@ -82,18 +82,16 @@ impl Launcher {
         cx.notify();
     }
 
-    /// LB and RB: the page before or after this one in the top bar, round from the last to the
+    /// LB and RB: the workspace before or after this one, round from the last to the
     /// first. Over Settings, from the page under it.
     fn pad_page(&mut self, by: i8) {
-        let pages: Vec<Page> = Page::in_top_bar(self.wardrobe_shown())
-            .map(|(page, ..)| page)
-            .collect();
+        let pages = crate::workspace_nav::DESTINATIONS.map(|(page, ..)| page);
         let here = if self.page == Page::Settings {
             self.behind
         } else {
             self.page
         };
-        let Some(at) = pages.iter().position(|&p| p == here) else {
+        let Some(at) = pages.iter().position(|&p| p == here.workspace()) else {
             return;
         };
         let next = (at as isize + isize::from(by)).rem_euclid(pages.len() as isize) as usize;
