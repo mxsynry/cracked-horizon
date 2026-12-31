@@ -744,7 +744,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn jars_only_curseforge_serves_are_left_off_as_coming_soon() {
+    fn porting_reports_when_a_curseforge_file_needs_the_installed_instance() {
         use horizon_port_pack::fetch::Outcome;
         let work = std::env::temp_dir().join(format!("horizon-launcher-cf-{}", std::process::id()));
         let _ = fs::remove_dir_all(&work);
