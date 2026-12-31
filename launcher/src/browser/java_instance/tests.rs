@@ -121,6 +121,33 @@ fn home(name: &str) -> PathBuf {
 const NONE: &dyn Fn(&str, f32) = &|_, _| {};
 
 #[test]
+fn an_exact_compatible_file_keeps_required_dependencies() {
+    let mut fake = Fake::default();
+    fake.release(
+        "example",
+        Kind::Mod,
+        "1",
+        &["1.20.1"],
+        &["fabric"],
+        &["dependency"],
+    );
+    fake.release("example", Kind::Mod, "2", &["1.20.1"], &["fabric"], &[]);
+    fake.release("example", Kind::Mod, "3", &["1.20.1"], &["forge"], &[]);
+    fake.release("dependency", Kind::Mod, "1", &["1.20.1"], &["fabric"], &[]);
+    let project = fake.project("example").unwrap();
+    let target = target("1.20.1", Some("fabric"));
+    let steps = plan_version(&fake, &target, &project, Some("example@1")).unwrap();
+    assert_eq!(
+        steps
+            .iter()
+            .map(|step| step.version.id.as_str())
+            .collect::<Vec<_>>(),
+        ["dependency@1", "example@1"]
+    );
+    assert!(plan_version(&fake, &target, &project, Some("example@3")).is_err());
+}
+
+#[test]
 fn picks_the_newest_file_for_the_version_and_loader() {
     let mut fake = Fake::default();
     fake.release("sodium", Kind::Mod, "1", &["1.21.1"], &["fabric"], &[]);

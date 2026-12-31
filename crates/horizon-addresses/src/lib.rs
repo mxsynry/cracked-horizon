@@ -35,6 +35,9 @@ pub const LAUNCHER_DOWNLOAD: &str = "https://playhorizon.dev/download";
 pub const MINECRAFT_WEBSITE: &str = "https://minecraft.net";
 pub const MINECRAFT_ISSUES: &str = "https://bugs.mojang.com";
 
+/// CurseForge's authenticated mod catalog.
+pub const CURSEFORGE_API: &str = "https://api.curseforge.com/v1";
+
 /// The GitHub repository whose main branch is trusted for prebuilt native-mod base commits.
 pub const HORIZON_GITHUB_REPO: &str = "horizon-rust/horizon";
 

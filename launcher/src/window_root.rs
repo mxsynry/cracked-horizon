@@ -13,6 +13,8 @@ pub struct Back {
     pub side: Hsla,
     /// The sunset scene (the glass look's own) rather than a theme's sky.
     pub sunset: bool,
+    /// A theme's painted sky is omitted in Performance mode.
+    pub painted: bool,
     pub rains: bool,
     /// The sunset dimmed behind the work, away from Home.
     pub dim: bool,
@@ -55,12 +57,9 @@ impl Render for Backdrop {
             return back;
         };
         back = back.bg(b.side);
-        back = if b.sunset {
-            back.child(self.scene.clone())
-        } else {
-            back.child(self.sky.clone())
-        };
-        back.when(b.rains, |d| d.child(self.rain.clone()))
+        back.when(b.sunset, |d| d.child(self.scene.clone()))
+            .when(b.painted, |d| d.child(self.sky.clone()))
+            .when(b.rains, |d| d.child(self.rain.clone()))
             .when(b.dim, |d| {
                 d.child(
                     div()

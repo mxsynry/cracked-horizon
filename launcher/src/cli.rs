@@ -325,7 +325,7 @@ enum InstanceCmd {
         #[arg(long, conflicts_with_all = ["ely", "server", "auth_base", "username", "password_stdin"])]
         clear: bool,
     },
-    /// Install a Modrinth .mrpack as its own Minecraft: Java Edition instance
+    /// Install a Modrinth .mrpack or a CurseForge modpack ZIP as a Java Edition instance
     ImportPack {
         file: PathBuf,
         /// The instance name (default: the modpack's name)
@@ -754,7 +754,7 @@ enum KindArg {
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum SourceArg {
     Modrinth,
-    /// CurseForge support is coming soon
+    /// CurseForge (requires a configured API key)
     Curseforge,
     /// Horizon's own registry: mods, modpacks and resource packs made for Horizon, reviewed
     Horizon,
@@ -768,7 +768,7 @@ impl SourceArg {
             SourceArg::Curseforge => SourceId::CurseForge,
             SourceArg::Horizon => SourceId::Horizon,
         };
-        browser::source(id).ok_or_else(|| browser::CURSEFORGE_SOON.into())
+        browser::source(id).ok_or_else(|| browser::CURSEFORGE_SETUP.into())
     }
 }
 
@@ -1070,7 +1070,7 @@ enum Cmd {
         action: Option<ModpackCmd>,
     },
     /// The mod browser: Java mods, resource packs and modpacks from Modrinth
-    /// (CurseForge support is coming soon), each file checked against its checksum
+    /// (CurseForge needs an API key), each file checked against its checksum
     /// (docs/mod-browser.md)
     Mods {
         #[command(subcommand)]
@@ -2853,6 +2853,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                 let file = installed::fetch_modpack(
                     &*source,
                     &p,
+                    None,
                     folder.path(),
                     &progress(p.title.clone()),
                 )?;
@@ -3346,8 +3347,7 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
             }
         }
         InstanceCmd::ImportPack { file, name } => {
-            let made =
-                java_pack::install_mrpack(&file, name.as_deref(), &|line, _| eprintln!("{line}"))?;
+            let made = java_pack::install(&file, name.as_deref(), &|line, _| eprintln!("{line}"))?;
             changed(made);
         }
         InstanceCmd::Delete { instance } => {

@@ -389,15 +389,15 @@ fn modrinth_answers() {
 
 #[test]
 fn curseforge_stays_off_without_a_key() {
-    assert_eq!(curseforge::key(None, None), None);
-    assert_eq!(curseforge::key(Some("  ".into()), None), None);
-    assert_eq!(curseforge::key(None, Some("")), None);
+    assert_eq!(curseforge::key(None, || None), None);
+    assert_eq!(curseforge::key(Some("  ".into()), || None), None);
+    assert_eq!(curseforge::key(None, || Some("".into())), None);
     assert_eq!(
-        curseforge::key(None, Some("built")).as_deref(),
-        Some("built")
+        curseforge::key(None, || Some("saved".into())).as_deref(),
+        Some("saved")
     );
     assert_eq!(
-        curseforge::key(Some("env ".into()), Some("built")).as_deref(),
+        curseforge::key(Some("env ".into()), || Some("saved".into())).as_deref(),
         Some("env")
     );
 }
@@ -428,8 +428,10 @@ fn curseforge_answers() {
     assert_eq!(p.loaders, ["neoforge"]);
     assert_eq!(p.author, "mezz");
     assert!(p.support().installable());
-    // Shader packs (class 6552) are not offered.
-    assert!(curseforge::parse_mod(&json!({"id": 1, "classId": 6552})).is_none());
+    assert_eq!(
+        curseforge::parse_mod(&json!({"id": 1, "classId": 6552})).map(|p| p.kind),
+        Some(Kind::Shader)
+    );
     assert_eq!(
         curseforge::parse_mod(&json!({"id": 1, "classId": 6})).map(|p| p.kind),
         Some(Kind::Mod)
@@ -563,10 +565,10 @@ fn live_modrinth_search_pick_and_download() {
 }
 
 #[test]
-fn curseforge_is_coming_soon_and_never_searched() {
-    let ids: Vec<SourceId> = sources().iter().map(|s| s.id()).collect();
-    assert_eq!(ids, [SourceId::Modrinth, SourceId::Horizon]);
-    assert!(source(SourceId::CurseForge).is_none());
+fn always_offers_both_public_catalogs() {
+    for expected in [SourceId::Modrinth, SourceId::Horizon] {
+        assert_eq!(source(expected).unwrap().id(), expected);
+    }
 }
 
 #[test]

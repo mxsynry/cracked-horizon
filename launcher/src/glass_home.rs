@@ -105,8 +105,10 @@ impl Launcher {
                 )
                 .child(self.glass_join_friend(tag, false, cx))
         };
-        let cat = self
-            .home_cat()
+        let compact = self.settings.performance();
+        let cat = (!compact)
+            .then(|| self.home_cat())
+            .flatten()
             .and_then(|path| self.picture(&path, picture_cache::Look::Fit(self.thumb_side()), cx))
             .map(|image| {
                 gpui::img(image)
@@ -121,7 +123,11 @@ impl Launcher {
             .flex()
             .flex_col()
             .min_w_0()
-            .pt(px(64. - crate::glass::CONTENT_INSET))
+            .pt(px(if compact {
+                18.
+            } else {
+                64. - crate::glass::CONTENT_INSET
+            }))
             .children(cat)
             .child(motion::enter(
                 ElementId::named_usize("home-title", self.switches),

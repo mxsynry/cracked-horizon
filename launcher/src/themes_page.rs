@@ -579,8 +579,7 @@ impl Launcher {
         )
     }
 
-    /// The Performance mode row: the cheaper scene for older computers (a quarter-resolution
-    /// sky, a box blur, resizes baked in the background, no frame per mouse move).
+    /// The Performance mode row: solid panels and a still backdrop on older computers.
     pub(super) fn performance_row(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let on = self.settings.performance();
@@ -589,7 +588,7 @@ impl Launcher {
             Some(
                 div()
                     .child(tr(
-                        "Smoother on older computers: a simpler sky and blur, and resizing the window stays smooth.",
+                        "Uses solid panels and skips background effects and animation. Defaults to on for older Windows builds.",
                     ))
                     .into_any_element(),
             ),

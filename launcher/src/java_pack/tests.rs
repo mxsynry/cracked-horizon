@@ -44,7 +44,8 @@ fn java_pack_copies_client_overrides_but_not_server_overrides() {
             ("server-overrides/server.properties", b"server"),
         ],
     );
-    assert_eq!(overrides(&path, &stage).unwrap(), 2);
+    let prefixes = &["overrides/", "client-overrides/"];
+    assert_eq!(overrides(&path, &stage, prefixes).unwrap(), 2);
     assert_eq!(fs::read(stage.join("config/game.toml")).unwrap(), b"client");
     assert_eq!(
         fs::read(stage.join("shaderpacks/sky.zip")).unwrap(),
@@ -53,6 +54,41 @@ fn java_pack_copies_client_overrides_but_not_server_overrides() {
     assert!(!stage.join("server.properties").exists());
     let bad = root.path().join("bad.mrpack");
     archive(&bad, &[("overrides/../outside", b"escape")]);
-    assert!(overrides(&bad, &stage).is_err());
+    assert!(overrides(&bad, &stage, prefixes).is_err());
     assert!(!root.path().join("outside").exists());
+}
+
+#[test]
+fn curseforge_uses_pinned_required_ids_and_the_manifest_override_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("pack.zip");
+    let manifest = br#"{
+      "manifestType": "minecraftModpack",
+      "minecraft": {"version": "1.20.1", "modLoaders": [{"id": "forge-47.4.0", "primary": true}]},
+      "overrides": "client-files",
+      "files": [{"projectID": 100, "fileID": 200, "required": true},
+                {"projectID": 101, "fileID": 201, "required": false}]
+    }"#;
+    archive(
+        &file,
+        &[
+            ("manifest.json", manifest),
+            ("client-files/options.txt", b"selected"),
+            ("overrides/options.txt", b"other"),
+        ],
+    );
+    let manifest = curseforge_manifest(&file).unwrap().unwrap();
+    let pack = import::curseforge(&manifest, &[]);
+    assert_eq!(
+        (
+            pack.minecraft.as_str(),
+            pack.loader.as_str(),
+            pack.loader_version.as_str()
+        ),
+        ("1.20.1", "forge", "47.4.0")
+    );
+    assert_eq!(curseforge_required(&manifest).unwrap(), [(100, 200)]);
+    let stage = root.path().join("stage");
+    assert_eq!(overrides(&file, &stage, &["client-files/"]).unwrap(), 1);
+    assert_eq!(fs::read(stage.join("options.txt")).unwrap(), b"selected");
 }

@@ -101,6 +101,7 @@ pub(super) enum Field {
     JavaAuthBase,
     JavaAuthUser,
     JavaAuthPassword,
+    CurseForgeApiKey,
     WindowWidth,
     WindowHeight,
 }
@@ -1259,7 +1260,10 @@ impl Launcher {
                 &t,
                 focused,
                 selected,
-                matches!(f, Field::Token | Field::JavaAuthPassword),
+                matches!(
+                    f,
+                    Field::Token | Field::JavaAuthPassword | Field::CurseForgeApiKey
+                ),
                 placeholder,
             ))
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
@@ -1363,6 +1367,7 @@ impl Launcher {
             | Field::JavaAuthBase
             | Field::JavaAuthUser
             | Field::JavaAuthPassword
+            | Field::CurseForgeApiKey
             | Field::WindowWidth
             | Field::WindowHeight
             | Field::DeleteServer

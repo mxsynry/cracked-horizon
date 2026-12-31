@@ -72,8 +72,11 @@ const INDEX: [&[&str]; 10] = [
         "Update mods automatically",
         "Copy screenshots automatically",
         "Memory",
+        "Java runtimes",
+        "Java manager",
+        "JVM arguments",
     ],
-    &["Proxy"],
+    &["Proxy", "CurseForge API key"],
     &["Storage", "Disk space", "Cache"],
     &["Data collection", "Telemetry", "Crash reports"],
     &["No AI", "Agents", "MCP"],
@@ -694,12 +697,16 @@ impl Launcher {
         let launcher = section(0)
             .child(self.language_row(cx))
             .child(self.while_playing_row(n, cx));
-        let network = section(5).child(self.proxy_row(n, cx));
+        let network = section(5)
+            .child(self.proxy_row(n, cx))
+            .child(self.curseforge_key_row(cx));
         let game = section(4)
             .child(self.game_architecture_row(n, cx))
             .child(self.game_args_row(n + 1, cx))
             .child(self.mods_auto_update_row(cx));
-        let game = game.child(self.copy_screenshots_row(cx));
+        let game = game
+            .child(self.copy_screenshots_row(cx))
+            .child(self.java_manager(false, cx));
         let ai = section(8)
             .child(self.no_ai_row(n, cx))
             .children(self.agents_section(cx));
@@ -757,6 +764,83 @@ impl Launcher {
             ai,
             about,
         ]
+    }
+
+    pub(super) fn curseforge_key_row(&mut self, cx: &mut Context<Self>) -> Div {
+        use crate::servers_page::Field;
+        let t = self.theme;
+        let busy = self.curseforge_saving;
+        let control = |label, id, remove, cx: &mut Context<Self>| {
+            let button = button(id, label, Kind::Secondary, &t);
+            if busy {
+                disabled(button)
+            } else {
+                button.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.update_curseforge_key(remove, cx);
+                }))
+            }
+        };
+        let status = self
+            .curseforge_status
+            .as_ref()
+            .and_then(|result| match result {
+                Ok(message) => note(message),
+                Err(error) => Some(notice(error.clone(), &t).into_any_element()),
+            });
+        let input = self.field(Field::CurseForgeApiKey, "CurseForge API key", 360., cx);
+        ui::setting_row_stacked(
+            tr("CurseForge API key"),
+            note("Use a key from your CurseForge developer account to browse CurseForge in Java instances."),
+            div().flex().flex_col().gap(px(8.))
+                .child(input)
+                .child(div().flex().flex_wrap().gap(px(8.))
+                    .child(control("Save key", "curseforge-save", false, cx))
+                    .child(control("Remove saved key", "curseforge-remove", true, cx)))
+                .children(status)
+                .into_any_element(),
+        )
+    }
+
+    fn update_curseforge_key(&mut self, remove: bool, cx: &mut Context<Self>) {
+        if self.curseforge_saving {
+            return;
+        }
+        let mut key = self
+            .servers
+            .text(crate::servers_page::Field::CurseForgeApiKey)
+            .take();
+        if remove {
+            key.clear();
+        } else if key.trim().is_empty() {
+            self.curseforge_status = Some(Err(tr("Enter your CurseForge API key.").into()));
+            cx.notify();
+            return;
+        }
+        self.curseforge_saving = true;
+        let task = cx
+            .background_executor()
+            .spawn(async move { horizon_launcher::browser::curseforge::save_key(&key) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.curseforge_saving = false;
+                let saved = result.is_ok();
+                this.curseforge_status = Some(result.map(|persistent| {
+                    let message = match (remove, persistent) {
+                        (true, _) => "Removed the saved CurseForge key.",
+                        (false, true) => "Saved your CurseForge key.",
+                        (false, false) => "Saved your CurseForge key for this session.",
+                    };
+                    tr(message).to_owned()
+                }));
+                if saved && this.mods.source() == horizon_launcher::browser::SourceId::CurseForge {
+                    this.mods_search(0);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// About's version line, with a button that copies it (for a bug report).

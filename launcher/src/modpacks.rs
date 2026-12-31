@@ -59,7 +59,7 @@ pub struct Imported {
     /// The carried-over mods the profile loads.
     pub mods: Vec<PathBuf>,
     /// Mods left off, with why: a ported one an earlier one owns a namespace of, or one whose
-    /// jar only CurseForge serves (CurseForge downloads coming soon).
+    /// jar that must be read from an installed CurseForge instance.
     pub left_off: Vec<String>,
     /// The mods the port step gets and carries over (content, data tier).
     pub portable: usize,
@@ -156,8 +156,7 @@ impl Imported {
             (How::Present, "already here"),
             (
                 How::NeedsKey,
-                "only on CurseForge (CurseForge downloads coming soon: choose your installed \
-                 instance instead)",
+                "only on CurseForge (import the installed instance to port it)",
             ),
             (How::NotFound, "not found"),
             (How::Failed, "failed"),
@@ -292,7 +291,12 @@ pub fn load(work: &Path) -> Result<Imported, String> {
             .files
             .iter()
             .filter(|o| o.how == How::NeedsKey)
-            .map(|o| format!("{}: CurseForge downloads coming soon", o.key)),
+            .map(|o| {
+                format!(
+                    "{}: import the installed CurseForge instance to port this file",
+                    o.key
+                )
+            }),
     );
     let resources = ResourceReport::load(work);
     let profile: ResourceReport =
@@ -758,12 +762,12 @@ pub(crate) mod tests {
         let pack = load(&work).unwrap();
         assert_eq!(
             pack.left_off,
-            ["allthemodium: CurseForge downloads coming soon"]
+            ["allthemodium: import the installed CurseForge instance to port this file"]
         );
         assert!(pack
             .jars()
             .unwrap()
-            .contains("CurseForge downloads coming soon"));
+            .contains("import the installed instance to port it"));
         fs::remove_dir_all(&work).unwrap();
     }
 

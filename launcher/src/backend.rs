@@ -2313,29 +2313,36 @@ pub fn java_game(
     let minecraft = data_dir().join("minecraft");
     let id = mojang::relative(&game.minecraft)?;
     let natives = minecraft.join("natives").join(&id);
-    // Each version and loader profile is fetched once; it then starts offline too.
-    let downloaded = |id: &str| -> Result<PathBuf, String> {
-        Ok(minecraft
-            .join("versions")
-            .join(mojang::relative(id)?)
-            .join(".downloaded"))
+    let version_dir = |id: &str| -> Result<PathBuf, String> {
+        Ok(minecraft.join("versions").join(mojang::relative(id)?))
     };
-    let marker = downloaded(&game.minecraft)?;
-    if !marker.is_file() {
-        let listed = crate::minecraft_versions::load()?;
-        let version = listed.find(&game.minecraft)?;
-        download_version_from_mojang(&version.id, &version.sha1, log)?;
-        fs::write(&marker, "").map_err(|e| format!("{}: {e}", marker.display()))?;
-    }
-    // The Java the game needs, which also runs a loader's installer.
-    let file = |id: &str| -> Result<PathBuf, String> {
-        Ok(minecraft
-            .join("versions")
-            .join(mojang::relative(id)?)
-            .join(format!("{id}.json")))
+    let read_version = |id: &str| -> Result<serde_json::Value, String> {
+        let file = version_dir(id)?.join(format!("{id}.json"));
+        let version = crate::java_launch::resolve(crate::java_launch::read(&file)?, &minecraft)?;
+        crate::java_launch::check_install(&version, &minecraft, crate::java_launch::os_name())?;
+        Ok(version)
     };
-    let vanilla = crate::java_launch::read(&file(&game.minecraft)?)?;
-    let need = crate::java::Need::of(&crate::java_launch::resolve(vanilla, &minecraft)?);
+    let base = version_dir(&game.minecraft)?;
+    fs::create_dir_all(&base).map_err(|e| format!("{}: {e}", base.display()))?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(base.join(".launcher-install.lock"))
+        .map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| e.to_string())?;
+    let vanilla = match read_version(&game.minecraft) {
+        Ok(version) => version,
+        Err(missing) => {
+            let listed =
+                crate::minecraft_versions::load().map_err(|error| format!("{missing}\n{error}"))?;
+            let version = listed.find(&game.minecraft)?;
+            download_version_from_mojang(&version.id, &version.sha1, log)?;
+            read_version(&game.minecraft)?
+        }
+    };
+    // The Java the game needs also runs its loader's installer.
+    let need = crate::java::Need::of(&vanilla);
     let found = crate::java::pick(
         &need,
         game.home.as_deref(),
@@ -2349,24 +2356,29 @@ pub fn java_game(
             crate::java::install(&need, log)?
         }
     };
-    let mut start = game.minecraft.clone();
-    if let Some(loader) = &game.loader {
-        start = loader.kind.profile_id(&loader.version, &game.minecraft);
-        let marker = downloaded(&start)?;
-        if !marker.is_file() {
-            start = crate::loaders::install(
-                loader,
-                &game.minecraft,
-                &minecraft,
-                &runtime.java(),
-                &get_bytes,
-                log,
-            )?;
-            fs::write(downloaded(&start)?, "").map_err(|e| e.to_string())?;
+    let version = match &game.loader {
+        None => vanilla,
+        Some(loader) => {
+            let id = loader.kind.profile_id(&loader.version, &game.minecraft);
+            match read_version(&id) {
+                Ok(version) if version_dir(&id)?.join(".downloaded").is_file() => version,
+                _ => {
+                    let id = crate::loaders::install(
+                        loader,
+                        &game.minecraft,
+                        &minecraft,
+                        &runtime.java(),
+                        &get_bytes,
+                        log,
+                    )?;
+                    let version = read_version(&id)?;
+                    fs::write(version_dir(&id)?.join(".downloaded"), "")
+                        .map_err(|e| e.to_string())?;
+                    version
+                }
+            }
         }
-    }
-    let version =
-        crate::java_launch::resolve(crate::java_launch::read(&file(&start)?)?, &minecraft)?;
+    };
     let mut jvm_args = split_args(&game.jvm_args);
     if let Some(auth) = &game.custom_auth {
         let agent = crate::java_auth::injector()?;
@@ -2631,7 +2643,18 @@ pub fn preparer(
                 log,
             );
             if reused {
-                assets_folder(resolved, &chosen, &version, log)
+                match resolved {
+                    Ok(sources::Resolved::NotFound(..)) => {
+                        match download_from_mojang(&pins, &own, &fetch, log) {
+                            Ok(()) => own,
+                            Err(error) => {
+                                log(error);
+                                assets_folder(resolved, &chosen, &version, log)
+                            }
+                        }
+                    }
+                    resolved => assets_folder(resolved, &chosen, &version, log),
+                }
             } else {
                 match resolved? {
                     sources::Resolved::Folder(dir) => dir,

@@ -10,14 +10,11 @@ use horizon_launcher::instances::{self, Instance, Plays, Unkept};
 use horizon_launcher::loaders::Loader;
 use horizon_launcher::minecraft_versions::Kind as VersionKind;
 use horizon_theme::glass::{fill, ink, radius};
-use new_instance::{NewKind, VersionList};
+use new_instance::{JavaChoice, NewKind, VersionFilter, VersionList};
 use servers_page::Field;
 
-/// Mojang versions listed at most: the search finds the others.
-const ROWS: usize = 60;
-
 impl Launcher {
-    /// Mojang's versions: Snapshots and Old beside the title, the search, the list.
+    /// Mojang's catalog, with filters and a progressively loaded list.
     pub(super) fn minecraft_versions(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let soft = self.look.accent_soft;
@@ -58,21 +55,16 @@ impl Launcher {
         };
         let filters = div()
             .flex()
+            .flex_wrap()
             .gap(px(6.))
-            .child(
-                filter("mc-snapshots", "Snapshots", choice.snapshots).on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| {
-                        this.change(|j| j.snapshots = !j.snapshots);
+            .children(VersionFilter::CHOICES.map(|(kind, id, label)| {
+                filter(id, label, choice.version_filter == kind).on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        this.change(|j| j.filter_versions(kind));
                         cx.notify();
                     },
-                )),
-            )
-            .child(filter("mc-old", "Old", choice.old).on_click(cx.listener(
-                |this, _: &ClickEvent, _, cx| {
-                    this.change(|j| j.old = !j.old);
-                    cx.notify();
-                },
-            )));
+                ))
+            }));
         let field = div()
             .relative()
             .mb(px(10.))
@@ -104,10 +96,10 @@ impl Launcher {
             VersionList::Failed(e) => list_box("mc-versions", 208.)
                 .child(line(e.clone(), ink::FULL).text_color(ui::danger())),
             VersionList::Ready(versions) => {
-                let rows: Vec<_> = versions
-                    .of(choice.snapshots, choice.old)
-                    .filter(|v| search.is_empty() || v.id.to_lowercase().contains(&search))
-                    .take(ROWS)
+                let mut eligible = choice.visible_versions(versions, &search);
+                let rows: Vec<_> = eligible
+                    .by_ref()
+                    .take(choice.version_rows)
                     .map(|v| {
                         let on = chosen.as_deref() == Some(v.id.as_str());
                         let id = v.id.clone();
@@ -148,7 +140,17 @@ impl Launcher {
                         ink::QUIET,
                     ))
                 } else {
-                    list_box("mc-versions", 208.).children(rows)
+                    list_box("mc-versions", 208.).children(rows).when(
+                        eligible.next().is_some(),
+                        |list| {
+                            list.child(filter("mc-more", "Show more versions", false).on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.change(JavaChoice::more_versions);
+                                    cx.notify();
+                                }),
+                            ))
+                        },
+                    )
                 }
             }
         };

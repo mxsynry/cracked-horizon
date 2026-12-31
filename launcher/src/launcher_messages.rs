@@ -260,8 +260,11 @@ impl Launcher {
                             };
                             if saved {
                                 let tx = self.tx.clone();
+                                let installed_tag = tag.clone();
                                 std::thread::spawn(move || {
-                                    let _ = tx.send(Msg::Pruned(backend::prune_old_versions(&tag)));
+                                    let _ = tx.send(Msg::Pruned(backend::prune_old_versions(
+                                        &installed_tag,
+                                    )));
                                 });
                             }
                         }

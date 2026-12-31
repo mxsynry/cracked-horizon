@@ -1,12 +1,35 @@
-//! CurseForge's API (api.curseforge.com/v1). It needs a key from CurseForge's developer console,
-//! so this source stays off until one is given (docs/mod-browser.md#curseforge):
-//! `HORIZON_CURSEFORGE_API_KEY` in the environment, else the same variable when the launcher was
-//! built (the release workflow passes the repository secret). Files carry SHA-1 and MD5; the
-//! download is checked against the SHA-1.
+//! CurseForge's API uses a key from the environment or the local keychain.
+//! Downloads are checked against the provider's SHA-1.
 use super::{modrinth::encode, FileRef, Kind, Project, Query, Source, SourceId, Version, GAME};
+use horizon_addresses::CURSEFORGE_API as API;
 use serde_json::Value;
+use std::sync::{Mutex, OnceLock};
 
-const API: &str = "https://api.curseforge.com/v1";
+const SAVED_KEY: &str = "curseforge-api-key";
+
+fn saved_key() -> &'static Mutex<Option<String>> {
+    static KEY: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    KEY.get_or_init(|| Mutex::new(crate::account::keychain().get(SAVED_KEY).ok().flatten()))
+}
+
+pub fn save_key(value: &str) -> Result<bool, String> {
+    let value = value.trim();
+    if value.len() > 256 || !value.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("Enter a CurseForge API key without spaces.".into());
+    }
+    let store = crate::account::keychain();
+    let mut saved = saved_key()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if value.is_empty() {
+        store.delete(SAVED_KEY)?;
+        *saved = None;
+    } else {
+        store.set(SAVED_KEY, value)?;
+        *saved = Some(value.into());
+    }
+    Ok(store.persistent())
+}
 /// Minecraft's game id on CurseForge.
 const MINECRAFT: u64 = 432;
 /// `HashAlgo` in CurseForge's schema.
@@ -29,46 +52,114 @@ fn class(kind: Kind) -> u64 {
     }
 }
 
-/// The kind of a CurseForge class; its shader packs (the shaders/ format) are not offered.
+/// The kind of a CurseForge class.
 fn kind_of(class_id: u64) -> Option<Kind> {
-    Kind::ALL
-        .into_iter()
-        .filter(|k| *k != Kind::Shader)
-        .find(|k| class(*k) == class_id)
+    Kind::ALL.into_iter().find(|k| class(*k) == class_id)
 }
 
-/// The key: the environment's, else the one built in. Empty counts as none.
-pub(super) fn key(runtime: Option<String>, built: Option<&str>) -> Option<String> {
+/// The key: the environment's, else the saved key. Empty counts as none.
+pub(super) fn key(
+    runtime: Option<String>,
+    saved: impl FnOnce() -> Option<String>,
+) -> Option<String> {
     runtime
-        .or_else(|| built.map(str::to_owned))
+        .filter(|value| !value.trim().is_empty())
+        .or_else(saved)
         .map(|k| k.trim().to_owned())
         .filter(|k| !k.is_empty())
 }
 
 impl CurseForge {
-    /// The source, when a key exists; else None and CurseForge isn't offered.
+    /// The source, when the environment or the keychain provides a key.
     pub fn from_env() -> Option<Self> {
-        key(
-            std::env::var("HORIZON_CURSEFORGE_API_KEY").ok(),
-            option_env!("HORIZON_CURSEFORGE_API_KEY"),
-        )
+        key(std::env::var("HORIZON_CURSEFORGE_API_KEY").ok(), || {
+            saved_key()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone()
+        })
         .map(|key| Self { key })
     }
 
     fn get(&self, url: &str) -> Result<Value, String> {
-        let response = super::download::agent(url)
+        let response = super::download::credentialed_agent(url)
             .get(url)
             .set("x-api-key", &self.key)
             .set("Accept", "application/json")
             .call()
             .map_err(|e| match e {
-                ureq::Error::Status(403, _) => "CurseForge refused the launcher's API key.".into(),
+                ureq::Error::Status(401 | 403, _) => {
+                    "CurseForge refused the launcher's API key.".into()
+                }
                 ureq::Error::Status(code, _) => format!("CurseForge answered {code}."),
                 ureq::Error::Transport(t) => format!("No connection to CurseForge: {t}"),
             })?;
+        if response.status() != 200 {
+            return Err(format!("CurseForge answered {}.", response.status()));
+        }
         response
             .into_json()
             .map_err(|e| format!("CurseForge's answer wasn't readable: {e}"))
+    }
+
+    /// Resolve a pack's pinned file through CurseForge's authorized download metadata.
+    pub fn pack_file(&self, project: u64, id: u64) -> Result<(Kind, FileRef), String> {
+        use crate::i18n::trf;
+        let project_info = self.project(&project.to_string())?;
+        let found = self.get(&format!("{API}/mods/{project}/files/{id}"))?;
+        let data = &found["data"];
+        let version = parse_file(data)
+            .filter(|_| data["modId"].as_u64() == Some(project) && data["id"].as_u64() == Some(id))
+            .filter(|_| data["isAvailable"].as_bool() != Some(false))
+            .ok_or_else(|| {
+                trf(
+                    "CurseForge file {file} for {project} is unavailable.",
+                    &[("file", &id.to_string()), ("project", &project_info.title)],
+                )
+            })?;
+        let file = version.file().cloned().ok_or_else(|| {
+            trf(
+                "CurseForge only offers {project} file {file} on its website.",
+                &[("file", &id.to_string()), ("project", &project_info.title)],
+            )
+        })?;
+        Ok((project_info.kind, file))
+    }
+
+    fn files(&self, project: &Project, minecraft: Option<&str>) -> Result<Vec<Version>, String> {
+        let mut url = format!("{API}/mods/{}/files?pageSize=50", encode(&project.id));
+        if let Some(game) = minecraft {
+            url.push_str(&format!("&gameVersion={}", encode(game)));
+        }
+        let mut all = Vec::new();
+        for index in (0..500).step_by(50) {
+            let page = self.get(&format!("{url}&index={index}"))?;
+            let data = page["data"]
+                .as_array()
+                .ok_or("CurseForge returned no file list.")?;
+            all.extend(
+                data.iter()
+                    .filter(|file| file["isAvailable"].as_bool() != Some(false))
+                    .filter_map(parse_file)
+                    .map(|mut version| {
+                        if matches!(
+                            project.kind,
+                            Kind::ResourcePack | Kind::Shader | Kind::DataPack
+                        ) {
+                            version.loaders.push("minecraft".into());
+                        }
+                        version
+                    }),
+            );
+            let total = page["pagination"]["totalCount"]
+                .as_u64()
+                .unwrap_or_default();
+            if data.is_empty() || (index + data.len()) as u64 >= total {
+                break;
+            }
+        }
+        all.sort_by(|a, b| b.published.cmp(&a.published));
+        Ok(all)
     }
 }
 
@@ -88,6 +179,16 @@ pub(super) fn search_url(query: &Query) -> String {
     if !query.text.is_empty() {
         url.push_str("&searchFilter=");
         url.push_str(&encode(&query.text));
+    }
+    let loader = match query.filters.loader.as_deref() {
+        Some("forge") => Some(1),
+        Some("fabric") => Some(4),
+        // Quilt instances can also install compatible Fabric files.
+        Some("neoforge") => Some(6),
+        _ => None,
+    };
+    if let Some(loader) = loader {
+        url.push_str(&format!("&modLoaderType={loader}"));
     }
     url
 }
@@ -205,9 +306,6 @@ impl Source for CurseForge {
     }
 
     fn search(&self, query: &Query) -> Result<Vec<Project>, String> {
-        if query.kind == Kind::Shader {
-            return Err(super::SHADERS_ON_HORIZON.into());
-        }
         let found = self.get(&search_url(query))?;
         Ok(found["data"]
             .as_array()
@@ -224,18 +322,10 @@ impl Source for CurseForge {
     }
 
     fn versions(&self, project: &Project) -> Result<Vec<Version>, String> {
-        let found = self.get(&format!(
-            "{API}/mods/{}/files?pageSize=50",
-            encode(&project.id)
-        ))?;
-        let mut all: Vec<Version> = found["data"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|f| f["isAvailable"].as_bool() != Some(false))
-            .filter_map(parse_file)
-            .collect();
-        all.sort_by(|a, b| b.published.cmp(&a.published));
-        Ok(all)
+        self.files(project, None)
+    }
+
+    fn versions_for(&self, project: &Project, minecraft: &str) -> Result<Vec<Version>, String> {
+        self.files(project, Some(minecraft))
     }
 }

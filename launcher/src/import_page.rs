@@ -53,7 +53,8 @@ impl Launcher {
                     if file.extension().is_some_and(|ext| {
                         ext.eq_ignore_ascii_case("fmczip")
                             || ext.eq_ignore_ascii_case("fmcpack")
-                            || (ext.eq_ignore_ascii_case("mrpack")
+                            || ((ext.eq_ignore_ascii_case("mrpack")
+                                || ext.eq_ignore_ascii_case("zip"))
                                 && self.selected_instance().is_some_and(|i| i.java.is_some()))
                     }) {
                         self.import_java_pack(file, cx);
@@ -144,9 +145,9 @@ impl Launcher {
         let task = cx.background_executor().spawn(async move {
             if file
                 .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("mrpack"))
+                .is_some_and(|e| e.eq_ignore_ascii_case("mrpack") || e.eq_ignore_ascii_case("zip"))
             {
-                horizon_launcher::java_pack::install_mrpack(&file, None, &|_, _| {})
+                horizon_launcher::java_pack::install(&file, None, &|_, _| {})
             } else {
                 horizon_launcher::instances_mrpack::import(&file, &|_, _| {})
             }

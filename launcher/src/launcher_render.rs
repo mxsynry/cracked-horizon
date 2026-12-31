@@ -20,17 +20,21 @@ impl Render for Launcher {
         glass_ui::set_light(!self.theme.dark);
         glass::set_light(!self.theme.dark);
         self.look = self.theme.look;
+        let performance = self.settings.performance();
         glass_ui::set_look(self.look);
-        glass_ui::set_effects(self.settings.effects);
+        glass_ui::set_effects(if performance {
+            horizon_launcher::effects::Effects::CALM
+        } else {
+            self.settings.effects
+        });
         glass::set_look(self.look);
         // The mockup tints the scene with any accent but its violet.
         let tint = (self.theme.dark && self.look.accent != horizon_theme::glass::ACCENT)
             .then(|| horizon_theme::glass::mix_oklab(self.look.accent, 0x767676, 0.58));
         let blur = self.look.blur;
-        let performance = self.settings.performance();
         // Performance mode's plates are solid: no glass, no blur, nothing sampled from the scene.
         // So are an OLED theme's, over its own black sky.
-        let sunset = self.theme.glass && self.theme.dark && self.theme.scene;
+        let sunset = !performance && self.theme.glass && self.theme.dark && self.theme.scene;
         glass::set_plain(
             performance || (self.theme.dark && !self.theme.scene),
             self.theme.edge,
@@ -38,7 +42,11 @@ impl Render for Launcher {
         // A frame per wheel notch's step is what Performance mode saves: notches jump there.
         glide::set_on(!performance);
         // Reduced motion (the player's or the system's) holds GPUI's own animations too.
-        sky::set_preference(self.settings.reduce_motion);
+        sky::set_preference(if performance {
+            Some(true)
+        } else {
+            self.settings.reduce_motion
+        });
         cx.set_reduce_motion(motion::still());
         let blur = if performance { 0. } else { blur };
         // Hypr Neon's night rains, except in performance mode.
@@ -96,7 +104,7 @@ impl Render for Launcher {
         // the blocky looks keep the baked sky. The sky is tiles that don't depend on the
         // window's size, so a resize costs no rebake.
         glass::begin_build(window);
-        let painted = (!sunset).then(|| {
+        let painted = (!sunset && !performance).then(|| {
             let (night, size) = (t.night, (size.width.into(), size.height.into()));
             // A new blur, size or theme is blurred on a worker; the plates keep the last one
             // until it is ready, so dragging Blur never holds a frame.
@@ -128,6 +136,7 @@ impl Render for Launcher {
             back: window_root::Back {
                 side: t.side,
                 sunset,
+                painted: painted.is_some(),
                 rains,
                 // The sunset is Home's scenery; elsewhere it is dimmed behind the work.
                 dim: sunset && self.page != Page::Play,
@@ -262,12 +271,14 @@ impl Render for Launcher {
                 }
             }))
             .capture_any_mouse_down(|_, _, _| KEYBOARD.store(false, Ordering::Relaxed))
-            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
-                let size = window.viewport_size();
-                this.scene
-                    .update(cx, |scene, cx| scene.point(ev.position, size, cx));
-                this.rain.update(cx, |rain, cx| rain.poke(cx));
-            }))
+            .when(!performance && (sunset || rains), |d| {
+                d.on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
+                    let size = window.viewport_size();
+                    this.scene
+                        .update(cx, |scene, cx| scene.point(ev.position, size, cx));
+                    this.rain.update(cx, |rain, cx| rain.poke(cx));
+                }))
+            })
             .relative()
             .flex()
             .flex_col()

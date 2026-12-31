@@ -1,8 +1,9 @@
-//! Install a Modrinth Java modpack as a Java instance. Its remote files are checked against the
-//! pack's SHA-1 values; client overrides stay inside the new game folder.
+//! Install a Modrinth or CurseForge modpack as a Java instance.
 
+use crate::browser::{self, curseforge::CurseForge, Kind, Source};
 use crate::{backend, instances, loaders, mojang};
-use horizon_port_pack::import::Pack;
+use horizon_port_pack::import::{self, Pack};
+use serde_json::Value;
 use sha1::Sha1;
 use std::fs::{self, File};
 use std::io::Read;
@@ -10,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 
 const MAX_OVERRIDE: u64 = 512 << 20;
 const MAX_OVERRIDES: u64 = 1 << 30;
+const MAX_MANIFEST: u64 = 4 << 20;
 
 fn safe_path(name: &str) -> Result<PathBuf, String> {
     if name.is_empty() || name.contains(['\\', ':', '\0']) {
@@ -65,7 +67,7 @@ fn download(file: &horizon_port_pack::import::PackFile, stage: &Path) -> Result<
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn overrides(archive: &Path, stage: &Path) -> Result<usize, String> {
+fn overrides(archive: &Path, stage: &Path, prefixes: &[&str]) -> Result<usize, String> {
     let file = File::open(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
     let mut total = 0u64;
@@ -76,10 +78,7 @@ fn overrides(archive: &Path, stage: &Path) -> Result<usize, String> {
             continue;
         }
         let name = entry.name().map_err(|e| e.to_string())?.into_owned();
-        let Some(relative) = name
-            .strip_prefix("client-overrides/")
-            .or_else(|| name.strip_prefix("overrides/"))
-        else {
+        let Some(relative) = prefixes.iter().find_map(|prefix| name.strip_prefix(prefix)) else {
             continue;
         };
         let relative = safe_path(relative)?;
@@ -108,6 +107,97 @@ fn overrides(archive: &Path, stage: &Path) -> Result<usize, String> {
     Ok(copied)
 }
 
+fn curseforge_manifest(file: &Path) -> Result<Option<Value>, String> {
+    let archive = File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut zip = zip::ZipArchive::new(archive).map_err(|e| e.to_string())?;
+    if zip.index_for_name("modrinth.index.json").is_some() {
+        return Ok(None);
+    }
+    let mut entry = match zip.by_name("manifest.json") {
+        Ok(entry) => entry,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut text = String::new();
+    entry
+        .by_ref()
+        .take(MAX_MANIFEST + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    if text.len() as u64 > MAX_MANIFEST || entry.size() > MAX_MANIFEST {
+        return Err("The CurseForge manifest is too large.".into());
+    }
+    let manifest: Value =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+    if manifest["manifestType"] != "minecraftModpack" || !manifest["files"].is_array() {
+        return Err("This archive has no supported CurseForge modpack manifest.".into());
+    }
+    Ok(Some(manifest))
+}
+
+fn curseforge_required(manifest: &Value) -> Result<Vec<(u64, u64)>, String> {
+    manifest["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|file| file["required"].as_bool() != Some(false))
+        .map(|file| {
+            file["projectID"]
+                .as_u64()
+                .zip(file["fileID"].as_u64())
+                .filter(|&(project, file)| project > 0 && file > 0)
+                .ok_or_else(|| {
+                    "A required CurseForge modpack file has no project or file ID.".into()
+                })
+        })
+        .collect()
+}
+
+fn download_curseforge(
+    manifest: &Value,
+    stage: &Path,
+    progress: &dyn Fn(String, f32),
+) -> Result<(), String> {
+    let files = curseforge_required(manifest)?;
+    if files.is_empty() {
+        return Ok(());
+    }
+    let source = CurseForge::from_env().ok_or(browser::CURSEFORGE_SETUP)?;
+    for (index, &(project, id)) in files.iter().enumerate() {
+        let (kind, file) = source.pack_file(project, id)?;
+        let folder = match kind {
+            Kind::Mod => "mods",
+            Kind::ResourcePack => "resourcepacks",
+            Kind::Shader => "shaderpacks",
+            Kind::DataPack => "datapacks",
+            Kind::Modpack => {
+                return Err("A CurseForge pack lists another modpack as a file.".into())
+            }
+        };
+        report_download(&file.name, index, files.len(), progress);
+        let folder = stage.join(folder);
+        if browser::plain_name(&file.name).is_some_and(|name| folder.join(name).exists()) {
+            return Err(format!("Duplicate modpack file: {}", file.name));
+        }
+        source.fetch(&file, &folder, &|_| {})?;
+    }
+    Ok(())
+}
+
+fn report_download(file: &str, index: usize, total: usize, progress: &dyn Fn(String, f32)) {
+    progress(
+        crate::i18n::trf(
+            "Downloading {file} ({done}/{total})",
+            &[
+                ("file", file),
+                ("done", &(index + 1).to_string()),
+                ("total", &total.to_string()),
+            ],
+        ),
+        (index as f32 / total as f32) * 0.9,
+    );
+}
+
 fn name_for(pack: &Pack, file: &Path, requested: Option<&str>) -> String {
     let base = requested
         .map(str::trim)
@@ -131,22 +221,29 @@ fn name_for(pack: &Pack, file: &Path, requested: Option<&str>) -> String {
         .unwrap()
 }
 
-/// Import a `.mrpack` into a new Java instance, with its Minecraft and loader versions.
-pub fn install_mrpack(
+/// Import a Modrinth or CurseForge pack into a new Java instance with pinned versions.
+pub fn install(
     file: &Path,
     name: Option<&str>,
     progress: &dyn Fn(String, f32),
 ) -> Result<instances::Instance, String> {
-    let pack = horizon_port_pack::import::import(file)?;
-    if pack.format != "mrpack" {
-        return Err("Java modpack install accepts a Modrinth .mrpack file.".into());
-    }
+    let curseforge = curseforge_manifest(file)?;
+    let pack = match &curseforge {
+        Some(manifest) => import::curseforge(manifest, &[]),
+        None => {
+            let pack = import::import(file)?;
+            if pack.format != "mrpack" {
+                return Err("Choose a Modrinth .mrpack or a CurseForge modpack ZIP.".into());
+            }
+            pack
+        }
+    };
     mojang::relative(&pack.minecraft)?;
     let minecraft = pack.minecraft.as_str();
     let versions = crate::minecraft_versions::load()?;
     versions.find(minecraft)?;
     let loader = if pack.loader.is_empty() {
-        if pack.files.iter().any(|file| file.path.starts_with("mods/")) {
+        if curseforge.is_none() && pack.files.iter().any(|file| file.path.starts_with("mods/")) {
             return Err("The modpack lists Java mods but no mod loader.".into());
         }
         None
@@ -165,26 +262,29 @@ pub fn install_mrpack(
         .prefix(".java-pack-")
         .tempdir_in(&game_home)
         .map_err(|e| e.to_string())?;
-    let files: Vec<_> = pack
-        .files
-        .iter()
-        .filter(|f| f.client != "unsupported")
-        .collect();
-    for (index, entry) in files.iter().enumerate() {
-        progress(
-            crate::i18n::trf(
-                "Downloading {file} ({done}/{total})",
-                &[
-                    ("file", &entry.path),
-                    ("done", &(index + 1).to_string()),
-                    ("total", &files.len().to_string()),
-                ],
-            ),
-            (index as f32 / files.len() as f32) * 0.9,
-        );
-        download(entry, stage.path())?;
-    }
-    let copied = overrides(file, stage.path())?;
+    let copied = if let Some(manifest) = curseforge {
+        let root = manifest["overrides"]
+            .as_str()
+            .unwrap_or("overrides")
+            .trim_end_matches('/');
+        safe_path(root)?;
+        download_curseforge(&manifest, stage.path(), progress)?;
+        if loader.is_none() && stage.path().join("mods").is_dir() {
+            return Err("The modpack lists Java mods but no mod loader.".into());
+        }
+        overrides(file, stage.path(), &[&format!("{root}/")])?
+    } else {
+        let files: Vec<_> = pack
+            .files
+            .iter()
+            .filter(|f| f.client != "unsupported")
+            .collect();
+        for (index, entry) in files.iter().enumerate() {
+            report_download(&entry.path, index, files.len(), progress);
+            download(entry, stage.path())?;
+        }
+        overrides(file, stage.path(), &["client-overrides/", "overrides/"])?
+    };
     progress(
         crate::i18n::trf(
             "Added {count} modpack overrides",

@@ -1,0 +1,47 @@
+
+## Earlier Horizon Offline bundles
+
+### 0.7.5
+
+- Xbox-only Microsoft accounts display the gamertag and can keep a local player name, skin and cape.
+- Desktop Accounts gained `.horizonlook` import and export, official skin upload and reset, owned cape selection, and experimental Java profile renaming.
+
+### 0.7.4
+
+- The iOS Vanilla companion gained Horizon's own Play screen with release selection, accounts, library and settings.
+- The native iOS build stages the reviewed port from Horizon source. The installation ZIP pairs the native game with the Java companion.
+
+### 0.7.3
+
+- Desktop added a Microsoft application ID setting and a way to refresh or clear that setup from Accounts.
+
+### 0.7.2
+
+- Mobile gained portable libraries and backups, skin and cape catalogs, offline friend names, and simpler navigation.
+- Android added APK update checks. iOS added Liquid Glass, gyro settings and skin imports through Files.
+
+### 0.7.1
+
+- Android and iOS builds began shipping native and Vanilla companions together.
+- The launcher learned Horizon and Sunrise archives for client instances and server folders. The Horizon Web workflow builds a separate WebGPU package.
+
+### 0.7.0
+
+- Desktop launcher packages included a matching native game, HorizonX engines and the refreshed Starling build.
+- The server panel gained editable ports and NAT-PMP controls. Mobile builds gained gyroscope fallbacks and more reliable guest joining.
+
+### 0.6.1 and 0.6.0
+
+- Updated upstream Horizon, bundled HorizonX for desktop hosting and included ARM64 Android APK and iOS IPA builds in the launcher workflow.
+- Rebuilt stale prepared fluid data and fixed the Windows path separator assertion and toggle sprint.
+
+### 0.5.0 and 0.4.1
+
+- Introduced the HorizonX launcher entry, local cosmetics, offline profile portraits and grouped CI repairs.
+- Windows CI started comparing native mod paths independently of slash style. The launcher could add a Vanilla Java instance beside Horizon.
+
+## Launcher references
+
+- FreeSM's 37 published release notes were reviewed, from 7.2 through 3.1.0. Its Java discovery, pack recovery and account tools informed this work. [FreeSM releases](https://github.com/FreesmTeam/FreesmLauncher/releases)
+- Hotwire and Modrinth Extras informed the compatible-version picker and installation inside the active instance. [Hotwire](https://modrinth.com/mod/irenehotwire) · [Modrinth Extras](https://github.com/creeperkatze/modrinth-extras)
+- SKlauncher informed the launcher feature checklist for Java management, mod content and offline instances. [SKlauncher](https://skmedix.pl/)

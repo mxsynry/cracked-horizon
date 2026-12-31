@@ -25,6 +25,10 @@ pub struct Need {
 }
 
 impl Need {
+    pub fn downloadable_majors() -> impl Iterator<Item = u32> {
+        COMPONENTS.into_iter().map(|(major, _)| major)
+    }
+
     /// From a version JSON; Java 8 for versions from before `javaVersion`.
     pub fn of(version: &serde_json::Value) -> Need {
         let java = &version["javaVersion"];

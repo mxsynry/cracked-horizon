@@ -137,6 +137,7 @@ pub(super) enum Checking {
 
 pub(super) enum InstallRequest {
     Browse(Box<Project>),
+    JavaFile(Box<Project>, String),
     Palette(Box<Project>),
     Installed(SourceId, String),
 }
@@ -144,7 +145,7 @@ pub(super) enum InstallRequest {
 impl InstallRequest {
     pub(super) fn item(&self) -> (SourceId, &str) {
         match self {
-            Self::Browse(p) | Self::Palette(p) => (p.source, &p.id),
+            Self::Browse(p) | Self::JavaFile(p, _) | Self::Palette(p) => (p.source, &p.id),
             Self::Installed(source, id) => (*source, id),
         }
     }
@@ -376,6 +377,13 @@ impl Mods {
 
     fn install_kind(&self, request: &InstallRequest) -> Option<PackKind> {
         match request {
+            InstallRequest::JavaFile(p, _)
+                if p.kind == self.kind
+                    && p.source == self.source()
+                    && self.java_for(p.kind).is_some() =>
+            {
+                Some(p.kind)
+            }
             InstallRequest::Browse(p) if p.kind == self.kind && p.source == self.source() => {
                 Some(p.kind)
             }
@@ -904,7 +912,14 @@ impl Launcher {
         let (tx, search) = (m.tx.clone(), m.search);
         std::thread::spawn(move || {
             let result = browser::source(source)
-                .ok_or_else(|| trf("{source} isn't set up.", &[("source", source.label())]))
+                .ok_or_else(|| {
+                    if source == SourceId::CurseForge {
+                        tr("To browse CurseForge, add your API key in Settings → Network.")
+                            .to_owned()
+                    } else {
+                        trf("{source} isn't set up.", &[("source", source.label())])
+                    }
+                })
                 .and_then(|s| s.search_page(&query));
             let about: HashMap<String, Vec<String>> = match (&result, source) {
                 (Ok(page), SourceId::Horizon) => {
@@ -1353,9 +1368,10 @@ impl Launcher {
             return;
         }
         let id = id.to_owned();
-        let known = match request {
-            InstallRequest::Browse(p) | InstallRequest::Palette(p) => Some(*p),
-            InstallRequest::Installed(..) => None,
+        let (known, java_file) = match request {
+            InstallRequest::Browse(p) | InstallRequest::Palette(p) => (Some(*p), None),
+            InstallRequest::JavaFile(p, id) => (Some(*p), Some(id)),
+            InstallRequest::Installed(..) => (None, None),
         };
         self.mods.message = None;
         self.mods.busy = Some((
@@ -1399,7 +1415,9 @@ impl Launcher {
                         );
                     }
                     if let Some(target) = java.as_ref().filter(|t| t.takes(p.kind)) {
-                        let done = java_instance::install(&*source, target, &p, &home, &progress)?;
+                        let done = java_instance::install_version(
+                            &*source, target, &p, java_file.as_deref(), &home, &progress,
+                        )?;
                         let names: Vec<String> = done
                             .iter()
                             .map(|e| format!("{} {}", e.title, e.number))
@@ -1460,12 +1478,16 @@ impl Launcher {
                     }
                     if modpack {
                         let folder = modpacks::downloads()?;
-                        let file = installed::fetch_modpack(&*source, &p, folder.path(), &|f| {
-                            progress(&p.title, f)
-                        })?;
+                        let file = installed::fetch_modpack(
+                            &*source,
+                            &p,
+                            java_file.as_deref(),
+                            folder.path(),
+                            &|f| progress(&p.title, f),
+                        )?;
                         let log = |line: String| progress(&line, 1.);
                         if java.is_some() {
-                            let made = java_pack::install_mrpack(
+                            let made = java_pack::install(
                                 &file,
                                 Some(&p.title),
                                 &|line, fraction| progress(&line, fraction),
@@ -1688,9 +1710,17 @@ impl Launcher {
     pub(super) fn mods_source_switch(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         switches(self.mods.kind, self.mods.java.is_some()).then(|| {
             let this = cx.entity().downgrade();
+            let sources = if self.mods.java.is_some() {
+                &[
+                    (SourceId::Modrinth, "Modrinth"),
+                    (SourceId::CurseForge, "CurseForge"),
+                ]
+            } else {
+                &SOURCES
+            };
             segments(
                 "mods-sources",
-                &SOURCES,
+                sources,
                 self.mods.source(),
                 &self.theme,
                 move |source, _, cx| {
@@ -2601,15 +2631,19 @@ fn source_for(kind: PackKind) -> SourceId {
 }
 
 fn switches(kind: PackKind, java: bool) -> bool {
-    !java
-        && matches!(
+    if java {
+        kind != PackKind::DataPack
+    } else {
+        matches!(
             kind,
             PackKind::ResourcePack | PackKind::Shader | PackKind::DataPack
         )
+    }
 }
 
 fn browse_source(kind: PackKind, picked: SourceId, java: Option<&Target>) -> SourceId {
     match java {
+        Some(_) if switches(kind, true) && picked == SourceId::CurseForge => picked,
         Some(_) if kind == PackKind::Modpack => SourceId::Modrinth,
         Some(target) if target.takes(kind) => SourceId::Modrinth,
         Some(_) => SourceId::Horizon,
@@ -2620,10 +2654,10 @@ fn browse_source(kind: PackKind, picked: SourceId, java: Option<&Target>) -> Sou
 
 fn can_install_in(kind: PackKind, source: SourceId, java: Option<&Target>) -> bool {
     match (java, kind) {
-        (Some(_), PackKind::Mod | PackKind::ResourcePack | PackKind::Shader) => {
-            source != SourceId::Horizon
-        }
-        (Some(_), PackKind::Modpack) => source == SourceId::Modrinth,
+        (
+            Some(_),
+            PackKind::Mod | PackKind::ResourcePack | PackKind::Shader | PackKind::Modpack,
+        ) => source != SourceId::Horizon,
         (Some(_), PackKind::DataPack) => source == SourceId::Horizon,
         (None, _) => true,
     }
@@ -2914,12 +2948,20 @@ mod tests {
 
                     mods.java = Some(java.clone());
                     assert_eq!(mods.source(), java_source);
-                    assert!(
-                        !switches(kind, mods.java.is_some()),
+                    assert_eq!(
+                        switches(kind, mods.java.is_some()),
+                        kind != PackKind::DataPack,
                         "Java {kind:?} {picked:?}"
                     );
                     assert!(!mods.can_show_everything(), "Java {kind:?} {picked:?}");
                 }
+                mods.source = SourceId::CurseForge;
+                let expected = if kind != PackKind::DataPack {
+                    SourceId::CurseForge
+                } else {
+                    java_source
+                };
+                assert_eq!(mods.source(), expected);
             }
         });
     }

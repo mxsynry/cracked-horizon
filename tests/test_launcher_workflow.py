@@ -21,8 +21,7 @@ HOSTED = re.compile(r"^(ubuntu-(latest|\d+\.\d+)|windows-(latest|\d+|11-vs\d+-ar
 # Repository variables as a configured repository has them: with them empty, signing would never be reached anyway.
 VARS = {"MAC_RUNNER": "own-mac-runner", "MACOS_SIGN_IDENTITY": "Developer ID Application: Test (TEAM)",
         "RELEASES_PAUSED": "", "HORIZON_MSA_CLIENT_ID": "client"}
-# The only secret a branch build reads: the mod browser's API key, built into every launcher.
-BRANCH_SECRETS = {"HORIZON_CURSEFORGE_API_KEY"}
+BRANCH_SECRETS = set()
 SIGNING_SECRETS = {"RELEASE_SIGNING_KEY", "RELEASE_SIGNING_KEY_NEXT"}
 TOKEN = re.compile(r"\s*('(?:[^']|'')*'|-?\d+(?:\.\d+)?|==|!=|&&|\|\||!|\(|\)|,|[A-Za-z_][A-Za-z0-9_-]*"
                    r"(?:\.[A-Za-z_][A-Za-z0-9_-]*)*)")
@@ -323,6 +322,56 @@ class LauncherCompile(unittest.TestCase):
                     "inputs": {"draft_release": draft},
                 })
                 self.assertEqual(evaluator.condition(release["if"]), expected)
+
+    @unittest.skipUnless(BASH and os.name != "nt", "release uses Ubuntu's shell and sha256sum")
+    def test_push_publishes_complete_packages_and_dispatch_keeps_a_draft(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/launcher-compile.yml").read_text(encoding="utf-8"))
+        script = workflow["jobs"]["release"]["steps"][-1]["run"]
+        assets = script.split("assets=(", 1)[1].split(")", 1)[0].split()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "dist").mkdir()
+            (root / "docs").mkdir()
+            (root / "launcher").mkdir()
+            (root / "launcher/Cargo.toml").write_text('[package]\nversion = "0.7.6"\n')
+            (root / "docs/launcher-release.md").write_text("Current release\n")
+            (root / "docs/launcher-changelog.md").write_text("Past releases\n")
+            gh = root / "gh"
+            gh.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$GH_LOG"\n[[ "$2" != view ]]\n')
+            gh.chmod(0o755)
+            log = root / "gh-log"
+            environment = {
+                **os.environ,
+                "PATH": f"{root}{os.pathsep}{os.environ['PATH']}",
+                "GITHUB_REF": "refs/heads/main",
+                "GITHUB_REF_TYPE": "branch",
+                "GITHUB_REPOSITORY": "example/launcher",
+                "GITHUB_SHA": "0" * 40,
+                "GITHUB_STEP_SUMMARY": str(root / "summary"),
+                "RUNNER_TEMP": str(root),
+                "GH_LOG": str(log),
+            }
+
+            def run_release(event):
+                log.unlink(missing_ok=True)
+                return subprocess.run(
+                    [BASH, "-c", script], cwd=root, capture_output=True, text=True,
+                    env={**environment, "GITHUB_EVENT_NAME": event},
+                )
+
+            for asset in assets[:-1]:
+                (root / "dist" / asset).write_text(asset)
+            self.assertNotEqual(run_release("push").returncode, 0)
+            self.assertFalse(log.exists())
+            (root / "dist" / assets[-1]).write_text("last package")
+            for event, publishes in [("workflow_dispatch", False), ("push", True)]:
+                with self.subTest(event=event):
+                    result = run_release(event)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    commands = log.read_text()
+                    self.assertIn("release create launcher-v0.7.6", commands)
+                    self.assertIn("dist/SHA256SUMS", commands)
+                    self.assertEqual("--draft=false" in commands, publishes)
 
     def test_desktop_packages_match_the_game_and_include_wasm_runtime(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/launcher-compile.yml").read_text(encoding="utf-8"))

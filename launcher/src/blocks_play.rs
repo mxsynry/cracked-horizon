@@ -323,8 +323,10 @@ impl Launcher {
             };
             // At the window's size (`picture_cache`): a chosen picture may be far bigger.
             let side = picture_cache::Look::Fit(self.window_side());
-            let picture = self
-                .home_background()
+            let compact = self.settings.performance();
+            let picture = (!compact)
+                .then(|| self.home_background())
+                .flatten()
                 .and_then(|path| self.picture(&path, side, cx))
                 .map(|image| {
                     [
@@ -339,8 +341,9 @@ impl Launcher {
                         veil(180., 0., 0.75, 1.).into_any_element(),
                     ]
                 });
-            let cat = self
-                .home_cat()
+            let cat = (!compact)
+                .then(|| self.home_cat())
+                .flatten()
                 .and_then(|path| {
                     self.picture(&path, picture_cache::Look::Fit(self.thumb_side()), cx)
                 })
@@ -357,7 +360,7 @@ impl Launcher {
                 .flex()
                 .flex_col()
                 .justify_end()
-                .min_h(px(340.))
+                .min_h(px(if compact { 172. } else { 340. }))
                 .mx(px(-theme::PAGE_GUTTER))
                 .px(px(theme::PAGE_GUTTER))
                 .pb(px(28.))

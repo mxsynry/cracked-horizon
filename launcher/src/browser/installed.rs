@@ -629,6 +629,7 @@ pub fn update_for(source: &dyn Source, entry: &Entry) -> Result<Option<Version>,
 pub fn fetch_modpack(
     source: &dyn Source,
     project: &Project,
+    requested: Option<&str>,
     folder: &Path,
     progress: &dyn Fn(f32),
 ) -> Result<PathBuf, String> {
@@ -636,9 +637,16 @@ pub fn fetch_modpack(
         return Err(format!("{} isn't a modpack.", project.title));
     }
     let versions = source.versions(project)?;
-    let version = pick(Kind::Modpack, &versions, true)
-        .ok_or_else(|| format!("{} has no file to download.", project.title))?;
-    let file = version.file().expect("pick keeps versions with a file");
+    let version = match requested {
+        Some(id) => versions.iter().find(|v| v.id == id && v.blocked.is_none()),
+        None => pick(Kind::Modpack, &versions, true),
+    };
+    let file = version.and_then(Version::file).ok_or_else(|| {
+        format!(
+            "{} has no downloadable file for this selection.",
+            project.title
+        )
+    })?;
     source.fetch(file, folder, progress)
 }
 

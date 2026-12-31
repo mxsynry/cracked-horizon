@@ -373,10 +373,14 @@ fn modpacks_download_checked() {
     fake.add(project("atm", Kind::Modpack));
     fake.release("atm", "1", &[], b"mrpack", false);
     let downloads = home.join("downloads");
-    let path = fetch_modpack(&fake, &fake.project("atm").unwrap(), &downloads, &|_| {}).unwrap();
+    let pack = fake.project("atm").unwrap();
+    let path = fetch_modpack(&fake, &pack, None, &downloads, &|_| {}).unwrap();
     assert_eq!(fs::read(path).unwrap(), b"mrpack");
+    let first = fake.versions(&pack).unwrap()[0].id.clone();
     fake.release("atm", "2", &[], b"mrpack 2", true);
-    assert!(fetch_modpack(&fake, &fake.project("atm").unwrap(), &downloads, &|_| {}).is_err());
+    assert!(fetch_modpack(&fake, &pack, None, &downloads, &|_| {}).is_err());
+    let path = fetch_modpack(&fake, &pack, Some(&first), &downloads, &|_| {}).unwrap();
+    assert_eq!(fs::read(path).unwrap(), b"mrpack");
     assert!(!downloads.join("atm-2.zip").exists());
     fs::remove_dir_all(&home).unwrap();
 }
@@ -397,7 +401,14 @@ fn a_source_name_with_a_colon_is_saved_and_recorded_under_a_plain_name() {
     fake.release("bingo", "2.15.1", &[], b"mrpack", false);
     fake.name_newest("bingo", "Yet Another Bingo: Ultimate-2.15.1.mrpack");
     let downloads = home.join("downloads");
-    let path = fetch_modpack(&fake, &fake.project("bingo").unwrap(), &downloads, &|_| {}).unwrap();
+    let path = fetch_modpack(
+        &fake,
+        &fake.project("bingo").unwrap(),
+        None,
+        &downloads,
+        &|_| {},
+    )
+    .unwrap();
     assert_eq!(
         path,
         downloads.join("Yet Another Bingo- Ultimate-2.15.1.mrpack")

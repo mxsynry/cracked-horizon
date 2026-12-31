@@ -1,4 +1,4 @@
-//! The mod browser's sources: search Modrinth (CurseForge support is coming soon) for what
+//! The mod browser's sources: search Modrinth, CurseForge and Horizon's registry for what
 //! Horizon loads, say how well each result runs, and download a file only after its checksum
 //! matches (docs/mod-browser.md).
 //!
@@ -280,6 +280,10 @@ pub trait Source: Send + Sync {
     fn project(&self, id: &str) -> Result<Project, String>;
     /// Versions, newest first.
     fn versions(&self, project: &Project) -> Result<Vec<Version>, String>;
+    /// A Java instance's files for its Minecraft version. Some sources filter these server-side.
+    fn versions_for(&self, project: &Project, _minecraft: &str) -> Result<Vec<Version>, String> {
+        self.versions(project)
+    }
     /// The project's page: description, gallery, links, authors.
     fn details(&self, project: &Project) -> Result<details::Details, String> {
         Ok(details::Details {
@@ -302,23 +306,33 @@ pub trait Source: Send + Sync {
     }
 }
 
-/// What the launcher says wherever CurseForge would be.
-pub const CURSEFORGE_SOON: &str = "CurseForge support is coming soon.";
+/// What the CLI says when the CurseForge catalog needs a key.
+pub const CURSEFORGE_SETUP: &str =
+    "Set a CurseForge API key in Settings → Network or in HORIZON_CURSEFORGE_API_KEY.";
 /// What another source answers for shader packs: Horizon's own are on its registry only.
 pub const SHADERS_ON_HORIZON: &str =
     "Horizon's shader packs are on Horizon's registry: pick Horizon.";
 const SHADER_LOADERS: [&str; 2] = ["iris", "optifine"];
 
-/// The sources this launcher uses: Modrinth and Horizon's registry. CurseForge support is coming
-/// soon: its API needs a paid key, so no search or install goes to it; `curseforge` is kept for
-/// then.
+/// The sources this launcher can currently use.
 pub fn sources() -> Vec<Box<dyn Source>> {
-    vec![Box::new(modrinth::Modrinth), Box::new(horizon::Registry)]
+    let mut sources: Vec<Box<dyn Source>> =
+        vec![Box::new(modrinth::Modrinth), Box::new(horizon::Registry)];
+    if let Some(catalog) = curseforge::CurseForge::from_env() {
+        sources.push(Box::new(catalog));
+    }
+    sources
 }
 
 /// The source of that id, when this launcher can use it.
 pub fn source(id: SourceId) -> Option<Box<dyn Source>> {
-    sources().into_iter().find(|s| s.id() == id)
+    match id {
+        SourceId::Modrinth => Some(Box::new(modrinth::Modrinth)),
+        SourceId::Horizon => Some(Box::new(horizon::Registry)),
+        SourceId::CurseForge => {
+            curseforge::CurseForge::from_env().map(|catalog| Box::new(catalog) as Box<dyn Source>)
+        }
+    }
 }
 
 /// How well a project of `kind` made for `game_versions` and `loaders` runs in Horizon.

@@ -806,7 +806,7 @@ impl Launcher {
                     tr("Java arguments"),
                     Some(
                         div()
-                            .child(tr("Added to this instance only, split on spaces."))
+                            .child(tr("Applies to this instance. Put paths and values containing spaces in quotes."))
                             .into_any_element(),
                     ),
                     args.into_any_element(),
@@ -828,7 +828,8 @@ impl Launcher {
                             .child(height)
                             .into_any_element(),
                     ),
-                )),
+                ))
+                .child(self.java_manager(true, cx)),
         );
         let server = self.field(
             Field::JavaAuthServer,

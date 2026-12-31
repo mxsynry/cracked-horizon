@@ -11,7 +11,7 @@ use servers_page::Field;
 use std::sync::Arc;
 use theme::night;
 
-/// Rows the version list shows at most: the search finds the others.
+/// Rows added at a time to keep the picker responsive with the whole Mojang catalog.
 const ROWS: usize = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +21,37 @@ pub(super) enum NewKind {
     Modded,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum VersionFilter {
+    #[default]
+    Releases,
+    Snapshots,
+    Beta,
+    Alpha,
+    All,
+}
+
+impl VersionFilter {
+    pub(super) const CHOICES: [(Self, &str, &str); 5] = [
+        (Self::Releases, "mc-releases", "Releases"),
+        (Self::Snapshots, "mc-snapshots", "Snapshots"),
+        (Self::Beta, "mc-beta", "Beta"),
+        (Self::Alpha, "mc-alpha", "Alpha"),
+        (Self::All, "mc-all", "All versions"),
+    ];
+
+    fn accepts(self, kind: VersionKind) -> bool {
+        self == Self::All
+            || matches!(
+                (self, kind),
+                (Self::Releases, VersionKind::Release)
+                    | (Self::Snapshots, VersionKind::Snapshot)
+                    | (Self::Beta, VersionKind::OldBeta)
+                    | (Self::Alpha, VersionKind::OldAlpha)
+            )
+    }
+}
+
 /// What a new Java instance plays.
 #[derive(Clone, Debug)]
 pub(super) struct JavaChoice {
@@ -28,8 +59,8 @@ pub(super) struct JavaChoice {
     pub(super) loader: Loader,
     /// None: the newest release.
     pub(super) version: Option<String>,
-    pub(super) snapshots: bool,
-    pub(super) old: bool,
+    pub(super) version_filter: VersionFilter,
+    pub(super) version_rows: usize,
     /// The loader's version; None: its newest stable one.
     pub(super) loader_version: Option<String>,
     /// The loader's versions for the chosen Minecraft version, asked of its service once.
@@ -64,8 +95,8 @@ impl Default for JavaChoice {
             kind: NewKind::Horizon,
             loader: Loader::Fabric,
             version: None,
-            snapshots: false,
-            old: false,
+            version_filter: VersionFilter::default(),
+            version_rows: ROWS,
             loader_version: None,
             loader_versions: LoaderVersions::NotAsked,
         }
@@ -73,6 +104,26 @@ impl Default for JavaChoice {
 }
 
 impl JavaChoice {
+    pub(super) fn visible_versions<'a>(
+        &self,
+        versions: &'a Versions,
+        search: &'a str,
+    ) -> impl Iterator<Item = &'a horizon_launcher::minecraft_versions::Version> + 'a {
+        let filter = self.version_filter;
+        versions.all.iter().filter(move |v| {
+            filter.accepts(v.kind) && (search.is_empty() || v.id.to_lowercase().contains(search))
+        })
+    }
+
+    pub(super) fn filter_versions(&mut self, filter: VersionFilter) {
+        self.version_filter = filter;
+        self.version_rows = ROWS;
+    }
+
+    pub(super) fn more_versions(&mut self) {
+        self.version_rows = self.version_rows.saturating_add(ROWS);
+    }
+
     /// The Minecraft version it makes: the chosen one, else the newest release.
     pub(super) fn minecraft(&self, versions: Option<&Versions>) -> Option<String> {
         self.version
@@ -297,10 +348,10 @@ impl Launcher {
                 .child(e.clone())
                 .into_any_element(),
             VersionList::Ready(versions) => {
-                let rows: Vec<_> = versions
-                    .of(choice.snapshots, choice.old)
-                    .filter(|v| search.is_empty() || v.id.to_lowercase().contains(&search))
-                    .take(ROWS)
+                let mut eligible = choice.visible_versions(versions, &search);
+                let rows: Vec<_> = eligible
+                    .by_ref()
+                    .take(choice.version_rows)
                     .map(|v| {
                         let selected = chosen.as_deref() == Some(v.id.as_str());
                         let id = v.id.clone();
@@ -347,35 +398,38 @@ impl Launcher {
                         .border_1()
                         .border_color(alpha(n.stroke, n.stroke_alpha))
                         .children(rows)
+                        .when(eligible.next().is_some(), |list| {
+                            list.child(toggle("mc-more", "Show more versions", false).on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.change(JavaChoice::more_versions);
+                                    cx.notify();
+                                }),
+                            ))
+                        })
                         .into_any_element()
                 }
             }
         };
         let filters = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(8.))
-            .child(self.field(Field::InstanceVersion, tr("Search versions"), 240., cx))
-            .child(
-                toggle("mc-snapshots", "Snapshots", choice.snapshots).on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| {
-                        this.change(|j| j.snapshots = !j.snapshots);
+            .children(VersionFilter::CHOICES.map(|(filter, id, label)| {
+                toggle(id, label, choice.version_filter == filter).on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        this.change(|j| j.filter_versions(filter));
                         cx.notify();
                     },
-                )),
-            )
-            .child(toggle("mc-old", "Old", choice.old).on_click(cx.listener(
-                |this, _: &ClickEvent, _, cx| {
-                    this.change(|j| j.old = !j.old);
-                    cx.notify();
-                },
-            )));
+                ))
+            }));
         let mut rows = div()
             .flex()
             .flex_col()
             .gap(px(10.))
             .child(heading("Minecraft version"))
             .child(filters)
+            .child(self.field(Field::InstanceVersion, tr("Search versions"), 240., cx))
             .child(list);
         if choice.kind == NewKind::Modded {
             let scale = self.scale;

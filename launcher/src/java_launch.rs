@@ -238,6 +238,54 @@ pub fn classpath(version: &Value, minecraft: &Path, os: &str) -> Result<Vec<Path
     Ok(paths)
 }
 
+fn native_archive<'a>(library: &'a Value, os: &str) -> Option<&'a str> {
+    if !allowed(&library["rules"], os, &[]) {
+        return None;
+    }
+    let key = mojang::native_classifier(library, os)?;
+    library["downloads"]["classifiers"][key.as_str()]["path"].as_str()
+}
+
+/// Check the local files needed to construct a launch without contacting a download service.
+pub fn check_install(version: &Value, minecraft: &Path, os: &str) -> Result<(), String> {
+    version["mainClass"]
+        .as_str()
+        .ok_or("The version file has no mainClass")?;
+    let mut files = classpath(version, minecraft, os)?;
+    for library in version["libraries"].as_array().into_iter().flatten() {
+        if let Some(path) = native_archive(library, os) {
+            files.push(minecraft.join("libraries").join(mojang::relative(path)?));
+        }
+    }
+    if let Some(id) = version["assetIndex"]["id"].as_str() {
+        files.push(
+            minecraft
+                .join("assets")
+                .join("indexes")
+                .join(mojang::relative(&format!("{id}.json"))?),
+        );
+    }
+    if let Some(id) = version["logging"]["client"]["file"]["id"].as_str() {
+        files.push(
+            minecraft
+                .join("assets")
+                .join("log_configs")
+                .join(mojang::relative(id)?),
+        );
+    }
+    if let Some(file) = files.iter().find(|file| {
+        !file
+            .metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+    }) {
+        return Err(format!(
+            "Missing or empty Minecraft file: {}",
+            file.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Unpacks this system's natives of an old version (a library's classifier) into `to`, without
 /// what the library's `extract.exclude` names (META-INF/). Versions since 1.19 have none.
 pub fn unpack_natives(
@@ -248,13 +296,7 @@ pub fn unpack_natives(
 ) -> Result<(), String> {
     fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
     for library in version["libraries"].as_array().into_iter().flatten() {
-        if !allowed(&library["rules"], os, &[]) {
-            continue;
-        }
-        let Some(key) = mojang::native_classifier(library, os) else {
-            continue;
-        };
-        let Some(path) = library["downloads"]["classifiers"][key.as_str()]["path"].as_str() else {
+        let Some(path) = native_archive(library, os) else {
             continue;
         };
         let jar = minecraft.join("libraries").join(mojang::relative(path)?);

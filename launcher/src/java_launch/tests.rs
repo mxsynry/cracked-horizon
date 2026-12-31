@@ -99,6 +99,30 @@ fn modern() -> Value {
 }
 
 #[test]
+fn cached_install_requires_the_jar_libraries_asset_index_and_logging_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let version = modern();
+    for path in [
+        "libraries/a/common/1/common-1.jar",
+        "libraries/a/not-mac/1/not-mac-1.jar",
+        "versions/1.21.4/1.21.4.jar",
+        "assets/indexes/19.json",
+        "assets/log_configs/client-1.21.2.xml",
+    ] {
+        assert!(check_install(&version, dir.path(), "linux")
+            .unwrap_err()
+            .contains(under(dir.path(), path).to_str().unwrap()));
+        let path = under(dir.path(), path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"fixture").unwrap();
+    }
+    assert!(check_install(&version, dir.path(), "linux").is_ok());
+    let jar = under(dir.path(), "versions/1.21.4/1.21.4.jar");
+    fs::write(jar, b"").unwrap();
+    assert!(check_install(&version, dir.path(), "linux").is_err());
+}
+
+#[test]
 fn a_modern_version_gets_its_rules_placeholders_and_classpath() {
     let dir = scratch("modern");
     let (mc, game, natives) = (dir.join("mc"), dir.join("game"), dir.join("natives"));

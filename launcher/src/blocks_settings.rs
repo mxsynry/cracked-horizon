@@ -243,6 +243,7 @@ impl Launcher {
                     ))
                     .child(group("Launcher", "monitor"))
                     .child(self.launcher_theme_row(cx))
+                    .child(self.performance_row(cx))
                     .child(self.accent_row(cx))
                     .child(self.home_background_row(cx))
                     .child(self.home_cat_row(cx))
@@ -250,7 +251,9 @@ impl Launcher {
                     .child(self.while_playing_row(n + 3, cx))
                     .child(group("Network", "globe"))
                     .child(self.proxy_row(n + 4, cx))
+                    .child(self.curseforge_key_row(cx))
                     .child(group("Game", "gamepad"))
+                    .child(self.java_manager(false, cx))
                     .child(self.game_architecture_row(n + 5, cx))
                     .child(self.game_args_row(n + 6, cx))
                     .child(index_row(

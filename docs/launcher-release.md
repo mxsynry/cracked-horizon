@@ -14,6 +14,10 @@
 
 ### Desktop and hosting
 
+- Java instances can browse Modrinth or CurseForge for mods, modpacks, resource packs and shaders. Open a project's **Versions** tab to select a compatible file and install its required dependencies. Fabric, Forge, NeoForge and Quilt have separate compatibility checks. Set your CurseForge developer key under **Settings → Network**.
+- Select releases, snapshots, alpha, beta, or the full Mojang catalog when creating a Java instance. Import a downloaded Modrinth or CurseForge modpack as a separate Java instance with its pinned versions.
+- **Settings → Game → Java runtimes** detects installed Java and can download Mojang runtimes. The instance's **Launch** tab picks a runtime, sets memory and passes JVM arguments. The launcher repairs missing Java game and loader files at launch.
+- **Performance mode** defaults on below Windows 10 build 19045. It uses solid panels, a shorter Play header, and a flat backdrop. The launcher still needs a supported Windows runtime and graphics driver.
 - Sign in with an Xbox profile for local play. Horizon displays your gamertag and keeps your skin and cape choices with the account. Import PNGs, use public skin services, or exchange a `.horizonlook` file.
 - Open **Settings → Accounts → Appearance** to upload and reset your Minecraft skin and to browse, equip or hide capes from your Minecraft.net collection. **Change name · Experimental** supports local player names and Minecraft profile renames.
 - **Host nickname · Experimental** changes the display name on Horizon hosts that allow guests. Verified players keep their Minecraft profile, skin, cape and saved progress. **Allow guests alongside verified accounts** is available in the desktop server settings.
@@ -36,3 +40,5 @@ The separate [Horizon Web workflow](https://github.com/mxsynry/cracked-horizon/a
 Extract the entire desktop archive so the launcher can find its game and server engine. For Starling alone, install `Horizon-Starling-Android-arm64.apk`.
 
 The release includes `SHA256SUMS` and a build information archive for each mobile app. See [Mobile installation and sources](https://github.com/mxsynry/cracked-horizon/blob/main/docs/mobile-builds.md).
+
+Run **launcher compile** to build desktop and mobile packages. A push to `main` or a matching version tag such as `launcher-v0.7.6` publishes a new version after every required package passes and the workflow verifies its checksums. Use **Run workflow** on `main` to prepare a draft.

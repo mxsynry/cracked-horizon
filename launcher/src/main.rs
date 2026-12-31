@@ -56,6 +56,7 @@ mod instance_mods;
 mod instances_page;
 mod internet;
 mod jar_launch;
+mod java_manager;
 mod language_page;
 mod launch_page;
 mod line_edit;
@@ -265,6 +266,9 @@ struct Launcher {
     settings_query: line_edit::LineEdit,
     settings_query_focus: FocusHandle,
     settings_query_focused: bool,
+    java_manager: java_manager::Manager,
+    curseforge_saving: bool,
+    curseforge_status: Option<Result<String, String>>,
     /// The tags whose "What's new" the glass Versions page shows open; None is the newest's.
     whats_new_open: Option<std::collections::HashSet<String>>,
     /// The section the glass Settings list marked when last drawn (`glass_settings`).

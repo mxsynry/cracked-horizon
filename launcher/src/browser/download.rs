@@ -45,10 +45,22 @@ const MAX: u64 = 1 << 30;
 /// It is kept between downloads: a fresh agent starts a new connection pool, so one per file would
 /// be a handshake per file, and a modpack brings hundreds.
 pub(super) fn agent(url: &str) -> ureq::Agent {
+    shared_agent(url, false)
+}
+
+/// Does not forward a catalog credential if a service returns a redirect.
+pub(super) fn credentialed_agent(url: &str) -> ureq::Agent {
+    shared_agent(url, true)
+}
+
+fn shared_agent(url: &str, credentialed: bool) -> ureq::Agent {
     let spec = crate::proxy::spec_for(url);
     // Kept agents are reused by slot and proxy, so loopback http gets its own slot: an agent
     // built without `https_only` for a loopback fixture must never serve a remote address.
-    let slot = if crate::proxy::loopback(url) {
+    let loopback = crate::proxy::loopback(url);
+    let slot = if credentialed {
+        "browser-credentialed"
+    } else if loopback {
         "browser-loopback"
     } else {
         "browser"
@@ -61,11 +73,11 @@ pub(super) fn agent(url: &str) -> ureq::Agent {
                 crate::backend::VERSION,
                 crate::backend::REPO
             ))
-            .https_only(!crate::proxy::loopback(url))
+            .https_only(credentialed || !loopback)
             // As in `backend::agent`: a loopback agent does not follow redirects itself, so
             // an allowed loopback http initial cannot `302` on to a plain-http remote address
             // unchecked; `fetch_from` follows those hop by hop instead.
-            .redirects(if crate::proxy::loopback(url) { 0 } else { 5 })
+            .redirects(if credentialed || loopback { 0 } else { 5 })
             .timeout_connect(std::time::Duration::from_secs(15))
             .timeout_read(std::time::Duration::from_secs(60));
         match proxy {

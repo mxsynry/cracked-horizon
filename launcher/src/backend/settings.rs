@@ -197,6 +197,32 @@ pub struct Settings {
     pub reduce_motion: Option<bool>,
 }
 
+#[cfg(windows)]
+fn older_windows() -> bool {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn RtlGetVersion(version: *mut OSVERSIONINFOW) -> i32;
+    }
+    static OLD: OnceLock<bool> = OnceLock::new();
+    *OLD.get_or_init(|| {
+        // Windows 11 also reports major version 10. RtlGetVersion is independent of the app manifest.
+        let mut version: OSVERSIONINFOW = unsafe { std::mem::zeroed() };
+        version.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOW>() as u32;
+        let known = unsafe { RtlGetVersion(&mut version) } >= 0;
+        known
+            && (version.dwMajorVersion < 10
+                || (version.dwMajorVersion == 10 && version.dwBuildNumber < 19045))
+    })
+}
+
+#[cfg(not(windows))]
+fn older_windows() -> bool {
+    false
+}
+
 impl Settings {
     /// Takes the selection (`selected`, `following`) as `saved` has it: what the command line,
     /// or another window, saved meanwhile.
@@ -466,7 +492,7 @@ impl Settings {
     }
     /// Whether the cheaper scene is on ([`performance`](Self::performance)).
     pub fn performance(&self) -> bool {
-        self.performance.unwrap_or(false)
+        self.performance.unwrap_or_else(older_windows)
     }
     /// Registry mods update by themselves ([`Settings::mods_auto_update`]): on unless turned off.
     pub fn auto_updates_mods(&self) -> bool {

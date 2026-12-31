@@ -260,6 +260,7 @@ impl Launcher {
         let p = project.clone();
         let needs_review = self.mods.needs_pack_review(&p);
         let everything = self.mods.everything || self.mods.browse.filters.other_version();
+        let java = self.mods.java.clone();
         self.mods.browse.request += 1;
         let request = self.mods.browse.request;
         std::thread::spawn(move || {
@@ -268,7 +269,10 @@ impl Launcher {
             };
             let d = source.details(&p).map(Arc::new);
             let _ = tx.send(Event::Loaded(Loaded::Details(key.clone(), d)));
-            let versions = source.versions(&p);
+            let versions = match java.filter(|target| target.takes(p.kind)) {
+                Some(target) => source.versions_for(&p, &target.minecraft),
+                None => source.versions(&p),
+            };
             if needs_review {
                 let review = versions
                     .as_ref()
@@ -1099,42 +1103,113 @@ impl Launcher {
             Tab::Versions => match &versions {
                 None => centered(tr("Loading…"), &t),
                 Some(Err(e)) => notice(e.clone(), &t),
-                Some(Ok(list)) => version_list.column(
-                    &self.content_scroll.handle,
-                    list.len().min(50),
-                    8.,
-                    |_| false,
-                    |i| {
-                        let v = &list[i].version;
-                        let file = v.file();
-                        let mut detail = vec![
-                            v.published.get(..10).unwrap_or_default().to_string(),
-                            v.loaders.join(", "),
-                        ];
-                        let games: Vec<&str> = v
-                            .game_versions
-                            .iter()
-                            .rev()
-                            .take(4)
-                            .map(String::as_str)
-                            .collect();
-                        detail.push(games.join(", "));
-                        if let Some(f) = file {
-                            detail.push(format!("{} · {:.1} MB", f.name, f.size as f64 / 1e6));
-                        }
-                        index_row(
-                            i + 1,
-                            v.number.clone(),
-                            Some(detail.join(" · ").into_any_element()),
-                            list[i].verdict.as_ref().map(|verdict| {
-                                caps(tr(verdict.label()))
-                                    .text_color(t.muted)
-                                    .into_any_element()
-                            }),
+                Some(Ok(list)) => {
+                    let java = self.mods.java_for(p.kind);
+                    let java_pack = p.kind == PackKind::Modpack
+                        && self.mods.java.is_some()
+                        && p.source != SourceId::Horizon;
+                    let java_install = java.is_some() || java_pack;
+                    let compatible: Vec<_> = list
+                        .iter()
+                        .filter(|item| match java {
+                            Some(target) => target.compatible(p.kind, &item.version),
+                            None if java_pack => {
+                                item.version.blocked.is_none() && item.version.file().is_some()
+                            }
+                            None => true,
+                        })
+                        .collect();
+                    if compatible.is_empty() && java_install {
+                        centered(
+                            tr("There are no downloadable versions for this instance."),
                             &t,
                         )
-                    },
-                ),
+                    } else {
+                        version_list.column(
+                            &self.content_scroll.handle,
+                            if java_install {
+                                compatible.len()
+                            } else {
+                                compatible.len().min(50)
+                            },
+                            8.,
+                            |_| false,
+                            |i| {
+                                let version = compatible[i];
+                                let v = &version.version;
+                                let file = v.file();
+                                let mut detail = vec![
+                                    v.published.get(..10).unwrap_or_default().to_string(),
+                                    v.loaders.join(", "),
+                                ];
+                                let games: Vec<&str> = v
+                                    .game_versions
+                                    .iter()
+                                    .rev()
+                                    .take(4)
+                                    .map(String::as_str)
+                                    .collect();
+                                detail.push(games.join(", "));
+                                if let Some(f) = file {
+                                    detail.push(format!(
+                                        "{} · {:.1} MB",
+                                        f.name,
+                                        f.size as f64 / 1e6
+                                    ));
+                                }
+                                let action = if java_install {
+                                    let installed = self
+                                        .mods
+                                        .entry(&p)
+                                        .is_some_and(|entry| entry.version == v.id);
+                                    let button = button(
+                                        format!("java-file-{i}"),
+                                        if installed {
+                                            "Installed"
+                                        } else if java_pack {
+                                            "Import this version"
+                                        } else {
+                                            "Install this version"
+                                        },
+                                        Kind::Secondary,
+                                        &t,
+                                    );
+                                    let button = if installed || self.mods.busy.is_some() {
+                                        disabled(button)
+                                    } else {
+                                        let project = p.clone();
+                                        let file = v.id.clone();
+                                        button.on_click(cx.listener(
+                                            move |this, _: &ClickEvent, _, cx| {
+                                                this.mods_install(
+                                                    crate::mods_page::InstallRequest::JavaFile(
+                                                        Box::new(project.clone()),
+                                                        file.clone(),
+                                                    ),
+                                                );
+                                                cx.notify();
+                                            },
+                                        ))
+                                    };
+                                    Some(button.into_any_element())
+                                } else {
+                                    version.verdict.as_ref().map(|verdict| {
+                                        caps(tr(verdict.label()))
+                                            .text_color(t.muted)
+                                            .into_any_element()
+                                    })
+                                };
+                                index_row(
+                                    i + 1,
+                                    v.number.clone(),
+                                    Some(detail.join(" · ").into_any_element()),
+                                    action,
+                                    &t,
+                                )
+                            },
+                        )
+                    }
+                }
             },
         };
         Some(page.child(body))

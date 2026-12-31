@@ -87,32 +87,50 @@ impl Target {
     /// The newest version made for this instance, a file for its own loader before one it
     /// only accepts (a Fabric file in a Quilt instance).
     pub fn pick<'a>(&self, kind: Kind, versions: &'a [Version]) -> Option<&'a Version> {
-        let mut usable = versions.iter().filter(|v| {
-            v.blocked.is_none() && v.file().is_some() && v.game_versions.contains(&self.minecraft)
-        });
-        if kind == Kind::Shader {
-            return usable.find(|v| {
-                v.loaders
-                    .iter()
-                    .any(|l| matches!(l.as_str(), "iris" | "optifine" | "minecraft"))
-            });
+        let mut usable = versions.iter().filter(|v| self.compatible(kind, v));
+        if kind == Kind::Mod {
+            let own = self.loader.as_deref()?;
+            if let Some(exact) = usable.clone().find(|v| v.loaders.iter().any(|l| l == own)) {
+                return Some(exact);
+            }
         }
-        if kind != Kind::Mod {
-            return usable.find(|v| v.loaders.iter().any(|l| l == "minecraft"));
-        }
-        let own = self.loader.as_deref()?;
-        usable
-            .clone()
-            .find(|v| v.loaders.iter().any(|l| l == own))
-            .or_else(|| usable.find(|v| v.loaders.iter().any(|l| self.accepts(l))))
+        usable.next()
+    }
+
+    pub fn compatible(&self, kind: Kind, version: &Version) -> bool {
+        version.blocked.is_none()
+            && version.file().is_some()
+            && version.game_versions.contains(&self.minecraft)
+            && version.loaders.iter().any(|loader| match kind {
+                Kind::Mod => self.accepts(loader),
+                Kind::Shader => matches!(loader.as_str(), "iris" | "optifine" | "minecraft"),
+                _ => loader == "minecraft",
+            })
     }
 }
 
 /// What installing `project` into the instance takes, its required dependencies first, each
 /// checked against the instance before any byte is downloaded.
 pub fn plan(source: &dyn Source, target: &Target, project: &Project) -> Result<Vec<Step>, String> {
+    plan_version(source, target, project, None)
+}
+
+fn plan_version(
+    source: &dyn Source,
+    target: &Target,
+    project: &Project,
+    requested: Option<&str>,
+) -> Result<Vec<Step>, String> {
     let mut steps = Vec::new();
-    add(source, target, project.clone(), false, 0, &mut steps)?;
+    add(
+        source,
+        target,
+        project.clone(),
+        requested,
+        false,
+        0,
+        &mut steps,
+    )?;
     Ok(steps)
 }
 
@@ -120,6 +138,7 @@ fn add(
     source: &dyn Source,
     target: &Target,
     project: Project,
+    requested: Option<&str>,
     dependency: bool,
     depth: usize,
     steps: &mut Vec<Step>,
@@ -131,8 +150,21 @@ fn add(
         return Err(format!("{}'s dependencies go too deep.", project.title));
     }
     target.folder(project.kind)?;
-    let versions = source.versions(&project)?;
-    let Some(version) = target.pick(project.kind, &versions).cloned() else {
+    let versions = source.versions_for(&project, &target.minecraft)?;
+    let chosen = match requested {
+        Some(id) => versions
+            .iter()
+            .find(|v| v.id == id && target.compatible(project.kind, v)),
+        None => target.pick(project.kind, &versions),
+    };
+    let Some(version) = chosen.cloned() else {
+        if requested.is_some() {
+            return Err(format!(
+                "That release of {} is unavailable for {}.",
+                project.title,
+                target.describe(project.kind)
+            ));
+        }
         return Err(match versions.iter().find_map(|v| v.blocked.clone()) {
             Some(why) => format!("{} can't be installed from here: {why}", project.title),
             None => format!(
@@ -150,7 +182,7 @@ fn add(
         let needed = source
             .project(id)
             .map_err(|e| format!("{} needs {id}: {e}", project.title))?;
-        add(source, target, needed, true, depth + 1, steps)?;
+        add(source, target, needed, None, true, depth + 1, steps)?;
     }
     steps.push(Step {
         project,
@@ -169,8 +201,19 @@ pub fn install(
     home: &Path,
     progress: &dyn Fn(&str, f32),
 ) -> Result<Vec<Entry>, String> {
+    install_version(source, target, project, None, home, progress)
+}
+
+pub fn install_version(
+    source: &dyn Source,
+    target: &Target,
+    project: &Project,
+    requested: Option<&str>,
+    home: &Path,
+    progress: &dyn Fn(&str, f32),
+) -> Result<Vec<Entry>, String> {
     let _lock = super::lock_home(home).map_err(|e| e.to_string())?;
-    let steps = plan(source, target, project)?;
+    let steps = plan_version(source, target, project, requested)?;
     let folder = |kind| target.folder(kind).expect("plan checks every kind");
     installed::put(source, steps, home, &folder, progress)
 }
