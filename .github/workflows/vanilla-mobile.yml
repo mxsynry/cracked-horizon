@@ -49,7 +49,7 @@ jobs:
           path: source
       - name: Apply Vanilla profile support
         run: python3 ../distribution/mobile/build_sources.py vanilla-android stage . "$GITHUB_SHA"
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '8'
@@ -65,11 +65,11 @@ jobs:
           java -cp "$classes:$classes/json.jar" net.kdt.pojavlaunch.VanillaTest app_pojavlauncher/src/main/assets/vanilla-releases.txt
       - name: Verify and repack the Android Java runtime
         run: bash ../distribution/mobile/vanilla/android_jre.sh
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           gradle-version: '9.6.1'
       - name: Build Amethyst and the Android runtime bridge
@@ -155,7 +155,7 @@ jobs:
           path: source
       - name: Assemble Horizon Vanilla and its Java bridge
         run: python3 ../distribution/mobile/build_sources.py vanilla-ios stage . "$GITHUB_SHA"
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
           java-version: '8'
