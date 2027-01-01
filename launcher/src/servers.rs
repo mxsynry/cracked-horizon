@@ -51,6 +51,8 @@ impl Entry {
 
 #[path = "servers/engine.rs"]
 pub mod engine;
+#[path = "servers/java_host.rs"]
+pub mod java_host;
 #[path = "servers/remote.rs"]
 pub mod remote;
 

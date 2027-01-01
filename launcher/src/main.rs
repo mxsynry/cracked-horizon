@@ -56,6 +56,7 @@ mod instance_mods;
 mod instances_page;
 mod internet;
 mod jar_launch;
+mod java_host_page;
 mod java_manager;
 mod language_page;
 mod launch_page;
@@ -156,7 +157,7 @@ impl Page {
     fn from_env() -> Page {
         let page = match std::env::var("HORIZON_LAUNCHER_PAGE").as_deref() {
             Ok("mods" | "modpacks" | "resourcepacks" | "shaders" | "datapacks") => Page::Mods,
-            Ok("servers" | "horizonx") => Page::Servers,
+            Ok("servers" | "horizonx" | "java-host") => Page::Servers,
             Ok("appearance" | "skins") => Page::Appearance,
             Ok("wardrobe") if horizon_cosmetics::forced() => Page::Wardrobe,
             Ok("shop") if horizon_cosmetics::forced() => Page::Shop,
@@ -469,6 +470,7 @@ struct Launcher {
     crash: Option<Crash>,
     /// The Servers page (`servers_page.rs`).
     servers: servers_page::Servers,
+    java_hosts: java_host_page::Hosting,
     /// Its Friends over the internet panel (`internet.rs`).
     internet: internet::Internet,
     /// The window's own focus, so Tab reaches the controls when nothing else has the keyboard.
@@ -652,6 +654,7 @@ actions!(horizon_launcher, [Quit, CloseWindow]);
 /// What closing the last window does: stop the servers this launcher started, send the telemetry,
 /// exit. A game that is running keeps running. Cmd+Q goes through here too.
 fn shut_down(cx: &mut App) {
+    horizon_launcher::servers::java_host::stop_on_quit();
     servers_page::stop_on_quit();
     telemetry::send_before_exit();
     // A downloaded launcher update goes in once this process has exited; the game keeps running.

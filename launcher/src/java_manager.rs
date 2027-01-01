@@ -6,17 +6,20 @@ use servers_page::Field;
 #[derive(Default)]
 pub(super) struct Manager {
     open: Option<bool>,
-    busy: bool,
+    activity: Option<String>,
     runtimes: Vec<Runtime>,
     error: Option<String>,
 }
 
 impl Launcher {
     fn refresh_java_manager(&mut self, major: Option<u32>, cx: &mut Context<Self>) {
-        if self.java_manager.busy {
+        if self.java_manager.activity.is_some() {
             return;
         }
-        self.java_manager.busy = true;
+        self.java_manager.activity = Some(match major {
+            Some(major) => trf("Installing Java {major}…", &[("major", &major.to_string())]),
+            None => tr("Checking Java runtimes…").into(),
+        });
         self.java_manager.error = None;
         let task = cx.background_executor().spawn(async move {
             let installed = major
@@ -38,7 +41,7 @@ impl Launcher {
             let _ = this.update(cx, |this, cx| {
                 this.java_manager.runtimes = runtimes;
                 this.java_manager.error = error;
-                this.java_manager.busy = false;
+                this.java_manager.activity = None;
                 cx.notify();
             });
         })
@@ -46,10 +49,55 @@ impl Launcher {
         cx.notify();
     }
 
+    fn choose_java_folder(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(tr("Choose").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let result = cx
+                .background_executor()
+                .spawn(async move { java::inspect_folder(&path) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.java_manager.open != Some(true) {
+                    return;
+                }
+                this.java_manager.error = match result {
+                    Ok(runtime) => {
+                        this.servers
+                            .text(Field::JavaHome)
+                            .set(runtime.home.to_string_lossy().into_owned());
+                        if !this
+                            .java_manager
+                            .runtimes
+                            .iter()
+                            .any(|found| found.home == runtime.home)
+                        {
+                            this.java_manager.runtimes.push(runtime);
+                        }
+                        None
+                    }
+                    Err(error) => Some(error),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn java_manager(&mut self, picker: bool, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let open = self.java_manager.open == Some(picker);
-        let busy = self.java_manager.busy;
+        let busy = self.java_manager.activity.is_some();
         let toggle = button(
             format!("java-manager-{picker}"),
             if open { "Close" } else { "Manage Java" },
@@ -98,21 +146,49 @@ impl Launcher {
                 }))
             }
         });
-        panel = panel.child(div().flex().flex_wrap().gap(px(6.)).children(downloads));
-        if busy {
-            panel = panel.child(text(theme::CAPTION).child(tr("Checking Java runtimes…")));
+        let rescan = button("java-rescan", "Rescan Java", Kind::Ghost, &t);
+        let rescan = if busy {
+            disabled(rescan)
+        } else {
+            rescan.on_click(cx.listener(|this, _, _, cx| this.refresh_java_manager(None, cx)))
+        };
+        panel = panel.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(downloads)
+                .child(rescan),
+        );
+        if let Some(activity) = &self.java_manager.activity {
+            panel = panel.child(text(theme::CAPTION).child(activity.clone()));
         }
         if let Some(error) = &self.java_manager.error {
             panel = panel.child(notice(error.clone(), &t));
         }
         if picker {
             panel = panel.child(
-                button("java-auto-pick", "Select automatically", Kind::Ghost, &t).on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.servers.text(Field::JavaHome).set(String::new());
-                        cx.notify();
-                    }),
-                ),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(
+                        button("java-auto-pick", "Select automatically", Kind::Ghost, &t).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.servers.text(Field::JavaHome).set(String::new());
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        button(
+                            "java-choose-folder",
+                            "Choose Java folder…",
+                            Kind::Secondary,
+                            &t,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.choose_java_folder(cx))),
+                    ),
             );
         }
         for (index, runtime) in self.java_manager.runtimes.iter().enumerate() {
@@ -120,12 +196,23 @@ impl Launcher {
             let label = format!("Java {}", runtime.version);
             let choose = picker.then(|| {
                 let home = home.clone();
-                button(format!("java-select-{index}"), "Use", Kind::Secondary, &t)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                let selected = self.servers.value(Field::JavaHome) == home;
+                let button = button(
+                    format!("java-select-{index}"),
+                    if selected { "Selected" } else { "Use" },
+                    Kind::Secondary,
+                    &t,
+                );
+                if selected {
+                    disabled(button)
+                } else {
+                    button.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.servers.text(Field::JavaHome).set(home.clone());
+                        this.java_manager.error = None;
                         cx.notify();
                     }))
-                    .into_any_element()
+                }
+                .into_any_element()
             });
             panel = panel.child(crate::glass_ui::setting_row(
                 label,

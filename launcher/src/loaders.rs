@@ -60,7 +60,7 @@ impl Kind {
     fn meta(self) -> &'static str {
         match self {
             Kind::Quilt => "https://meta.quiltmc.org/v3",
-            _ => "https://meta.fabricmc.net/v2",
+            _ => horizon_addresses::FABRIC_META,
         }
     }
 

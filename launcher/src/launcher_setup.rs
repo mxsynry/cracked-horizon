@@ -214,6 +214,7 @@ impl Launcher {
             api_notice: Default::default(),
             crash: None,
             servers: servers_page::Servers::new(),
+            java_hosts: java_host_page::Hosting::new(),
             internet: internet::Internet::new(),
             root_focus: cx.focus_handle(),
             palette: None,

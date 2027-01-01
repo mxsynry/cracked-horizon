@@ -23,6 +23,10 @@ The desktop project began from the [rdbtCVS mirror](https://github.com/rdbtCVS/h
 
 [FreeSM Launcher](https://github.com/FreesmTeam/FreesmLauncher), [Horizon Offline Launcher](https://github.com/gerdaroot/Horizon-Offline-launcher), [Elyhorizon](https://github.com/kkerneldev/Elyhorizon), [Horizon Atlas](https://github.com/nezbut/horizon-atlas) and SKlauncher informed the account and content workflows.
 
+Daniel Draper's HostStick informed the portable folders, software picker and backup workflow in the Java hosting view. [HostStick](https://github.com/dancrafthero/HostStick/tree/9a8f312f64eacd20a5f50d581d40e94d8fe673f1)
+
+Hotwire and Modrinth Extras informed the Library workflow. [Hotwire](https://github.com/dearIrene/hotwire-public) · [Modrinth Extras](https://github.com/creeperkatze/modrinth-extras)
+
 ## Licenses and source pins
 
 - [Horizon license](LICENSE), [earlier licenses](LICENSES) and [third-party notices](THIRD_PARTY_NOTICES.md)

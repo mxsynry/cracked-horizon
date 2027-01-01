@@ -1,6 +1,12 @@
 
 ## Earlier Horizon Offline bundles
 
+### 0.7.7
+
+- Grouped Play, Library, Servers and Appearance in the sidebar. Split joining from hosting and added one Player access setting for Horizon hosts.
+- Added public Xyrios skin and cape previews, opened from Appearance through the SKlauncher gallery.
+- Exposed exact Fabric, Quilt, Forge and NeoForge versions in the default Java instance picker. The downloader learned to trust system certificates for school and workplace proxies.
+
 ### 0.7.6
 
 - Added desktop Modrinth and CurseForge browsing for Java content, compatible file selection, Java runtime management and automatic repair of incomplete installations.

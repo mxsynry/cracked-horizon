@@ -1109,14 +1109,22 @@ impl Launcher {
                         && self.mods.java.is_some()
                         && p.source != SourceId::Horizon;
                     let java_install = java.is_some() || java_pack;
+                    let manual = |version| browser::curseforge::manual_file_page(&p, version);
                     let compatible: Vec<_> = list
                         .iter()
-                        .filter(|item| match java {
-                            Some(target) => target.compatible(p.kind, &item.version),
-                            None if java_pack => {
-                                item.version.blocked.is_none() && item.version.file().is_some()
+                        .filter(|item| {
+                            let v = &item.version;
+                            match java {
+                                Some(target) => {
+                                    target.compatible(p.kind, v)
+                                        || (target.matches(p.kind, v) && manual(v).is_some())
+                                }
+                                None if java_pack => {
+                                    (v.blocked.is_none() && v.file().is_some())
+                                        || manual(v).is_some()
+                                }
+                                None => true,
                             }
-                            None => true,
                         })
                         .collect();
                     if compatible.is_empty() && java_install {
@@ -1157,6 +1165,10 @@ impl Launcher {
                                         f.size as f64 / 1e6
                                     ));
                                 }
+                                let manual = manual(v);
+                                if manual.is_some() {
+                                    detail.push(tr("Website download").into());
+                                }
                                 let action = if java_install {
                                     let installed = self
                                         .mods
@@ -1166,6 +1178,8 @@ impl Launcher {
                                         format!("java-file-{i}"),
                                         if installed {
                                             "Installed"
+                                        } else if manual.is_some() {
+                                            "Open on CurseForge"
                                         } else if java_pack {
                                             "Import this version"
                                         } else {
@@ -1176,6 +1190,8 @@ impl Launcher {
                                     );
                                     let button = if installed || self.mods.busy.is_some() {
                                         disabled(button)
+                                    } else if let Some(url) = manual {
+                                        button.on_click(move |_, _, cx| cx.open_url(&url))
                                     } else {
                                         let project = p.clone();
                                         let file = v.id.clone();

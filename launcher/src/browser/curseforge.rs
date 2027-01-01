@@ -7,6 +7,36 @@ use std::sync::{Mutex, OnceLock};
 
 const SAVED_KEY: &str = "curseforge-api-key";
 
+/// The download page for a file the author distributes on CurseForge only.
+pub fn manual_file_page(project: &Project, version: &Version) -> Option<String> {
+    if project.source != SourceId::CurseForge
+        || version.blocked.is_none()
+        || version.file().is_some()
+        || version.id.parse::<u64>().ok().is_none()
+    {
+        return None;
+    }
+    let mut url = reqwest::Url::parse(&project.page).ok()?;
+    if url.scheme() != "https"
+        || !url
+            .host_str()
+            .is_some_and(|host| horizon_addresses::CURSEFORGE_WEB_HOSTS.contains(&host))
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    url.path_segments_mut()
+        .ok()?
+        .pop_if_empty()
+        .push("files")
+        .push(&version.id);
+    Some(url.into())
+}
+
 fn saved_key() -> &'static Mutex<Option<String>> {
     static KEY: OnceLock<Mutex<Option<String>>> = OnceLock::new();
     KEY.get_or_init(|| Mutex::new(crate::account::keychain().get(SAVED_KEY).ok().flatten()))

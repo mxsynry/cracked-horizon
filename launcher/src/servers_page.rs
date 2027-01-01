@@ -103,6 +103,11 @@ pub(super) enum Field {
     JavaAuthUser,
     JavaAuthPassword,
     CurseForgeApiKey,
+    JavaHostName,
+    JavaHostVersion,
+    JavaHostPort,
+    JavaHostMemory,
+    JavaHostCommand,
     WindowWidth,
     WindowHeight,
 }
@@ -315,7 +320,10 @@ impl Servers {
         Self {
             list: Vec::new(),
             loaded: false,
-            workspace: if std::env::var("HORIZON_LAUNCHER_PAGE").as_deref() == Ok("horizonx") {
+            workspace: if matches!(
+                std::env::var("HORIZON_LAUNCHER_PAGE").as_deref(),
+                Ok("horizonx" | "java-host")
+            ) {
                 Workspace::Host
             } else {
                 Workspace::Join
@@ -476,6 +484,12 @@ fn check_accounts_for(
 }
 
 impl Launcher {
+    pub(super) fn java_host_visible(&self) -> bool {
+        self.page == Page::Servers
+            && self.servers.workspace == Workspace::Host
+            && self.java_hosts.active
+    }
+
     // ----- Background work ------------------------------------------------------------------
 
     /// Runs `job` on a thread with the page busy; its lines and result arrive as events.
@@ -558,6 +572,7 @@ impl Launcher {
 
     pub(super) fn open_server(&mut self, dir: PathBuf) {
         self.servers.workspace = Workspace::Host;
+        self.java_hosts.active = false;
         if self.servers.open.as_ref() == Some(&dir) {
             return;
         }
@@ -589,6 +604,7 @@ impl Launcher {
         // The glass page shows how friends reach the server beside it, whatever the tab.
         let overview = self.page == Page::Servers
             && self.servers.workspace == Workspace::Host
+            && !self.java_hosts.active
             && self.servers.open.is_some()
             && (self.servers.tab == Tab::Overview || self.theme.glass);
         let mut changed = self.internet_tick(overview);
@@ -597,6 +613,7 @@ impl Launcher {
         }
         if self.page != Page::Servers
             || self.servers.workspace != Workspace::Host
+            || self.java_hosts.active
             || self.servers.polling
             || !self.servers.loaded
         {
@@ -1368,6 +1385,7 @@ impl Launcher {
                     self.api_command(line);
                 }
             }
+            Field::JavaHostCommand => self.java_host_command(),
             Field::AddPlayer => self.add_player(),
             Field::FriendName | Field::FriendAddress => self.save_friend(),
             Field::OfflineName => self.add_offline_name(),
@@ -1401,6 +1419,10 @@ impl Launcher {
             | Field::JavaAuthUser
             | Field::JavaAuthPassword
             | Field::CurseForgeApiKey
+            | Field::JavaHostName
+            | Field::JavaHostVersion
+            | Field::JavaHostPort
+            | Field::JavaHostMemory
             | Field::WindowWidth
             | Field::WindowHeight
             | Field::DeleteServer
@@ -1554,7 +1576,33 @@ impl Launcher {
                         .text_color(t.ink_soft)
                         .child(tr("Select an instance to join a server."))
                 }),
-            Workspace::Host => self.hosted_servers_page(cx),
+            Workspace::Host => {
+                let weak = cx.entity().downgrade();
+                let engines = segments(
+                    "host-engine",
+                    &[(false, "Horizon"), (true, "Java Edition")],
+                    self.java_hosts.active,
+                    &t,
+                    move |java, _, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.java_hosts.active = java;
+                            this.content_scroll = Scrollbar::default();
+                            cx.notify();
+                        });
+                    },
+                );
+                let host = if self.java_hosts.active {
+                    self.java_hosts_page(cx)
+                } else {
+                    self.hosted_servers_page(cx)
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.))
+                    .child(div().flex().child(engines))
+                    .child(host)
+            }
         };
         div()
             .flex()

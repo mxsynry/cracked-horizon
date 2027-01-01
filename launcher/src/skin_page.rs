@@ -309,12 +309,18 @@ impl Launcher {
             self.edit_look(|dir, key, look| skins::keep_remote(dir, key, &found.look, &look));
         let applied = done.is_ok();
         let name = self.appearance_name(&key);
-        let note = done.and_then(|()| {
-            self.archive_look(&found.title, found.look.has_skin(), found.look.has_cape())?;
-            Ok(trf(
+        let note = done.map(|()| {
+            let applied = trf(
                 "Imported a {provider} look for {name}.",
                 &[("provider", found.provider), ("name", &name)],
-            ))
+            );
+            match self.archive_look(&found.title, found.look.has_skin(), found.look.has_cape()) {
+                Ok(()) => applied,
+                Err(error) => trf(
+                    "{applied} Saved looks could not keep a copy. {error}",
+                    &[("applied", &applied), ("error", &error)],
+                ),
+            }
         });
         if let Some(card) = &mut self.skin {
             if !applied {

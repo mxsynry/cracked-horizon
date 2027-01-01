@@ -98,9 +98,11 @@ impl Target {
     }
 
     pub fn compatible(&self, kind: Kind, version: &Version) -> bool {
-        version.blocked.is_none()
-            && version.file().is_some()
-            && version.game_versions.contains(&self.minecraft)
+        version.blocked.is_none() && version.file().is_some() && self.matches(kind, version)
+    }
+
+    pub fn matches(&self, kind: Kind, version: &Version) -> bool {
+        version.game_versions.contains(&self.minecraft)
             && version.loaders.iter().any(|loader| match kind {
                 Kind::Mod => self.accepts(loader),
                 Kind::Shader => matches!(loader.as_str(), "iris" | "optifine" | "minecraft"),

@@ -1,10 +1,9 @@
-## Horizon Offline 0.7.7
+## Horizon Offline 0.7.8
 
-- **Play**, **Library**, **Servers** and **Appearance** live in a fixed sidebar. Library contains mods, packs and Horizon builds. The pixel scenery stays on Play.
-- **Servers** separates joining from hosting. A host has one **Player access** control with **Verified**, **Verified + guests** and **Offline** choices. The Host screen shows which engine the chosen mode uses.
-- **Appearance → SKlauncher gallery** previews a public Xyrios skin or cape link before applying it to a Horizon profile. Public profile lookup and saved looks have their own views.
-- **New instance → Modded** and the instance editor let you pick the exact Fabric, Quilt, Forge or NeoForge build after choosing Minecraft. Each list comes from the loader's version service.
-- The downloader uses the system's trusted certificates alongside its built-in certificates for connections through school or workplace proxies.
+- **Servers → Host → Java Edition** creates portable Vanilla, Fabric, Paper and local JAR servers in the launcher. Set player access, TCP port and memory, start and stop the server, and send commands from its console. Back up a stopped server and restore the archive as a separate copy. [Java hosting](hosting.md#java-edition-hosting-in-the-launcher)
+- **Library → Versions** links directly to compatible files that authors distribute only on CurseForge's website. Minecraft and loader catalogs have retry buttons.
+- The Java runtime picker can rescan the computer or select a Java folder directly. It shows which runtime is selected and which version is installing.
+- Accounts distinguish Xbox-only profiles from expired Microsoft sessions. Appearance reports when a skin or cape was applied even if its extra copy in Saved looks could not be saved.
 
 - Set up Microsoft sign-in on desktop under **Settings → Accounts** with an approved Application
   (client) ID. Desktop and native iOS builds can also receive the ID from **launcher compile**.
@@ -26,7 +25,7 @@
 - **Performance mode** defaults on below Windows 10 build 19045. It uses solid panels, a shorter Play header, and a flat backdrop. The launcher still needs a supported Windows runtime and graphics driver.
 - Sign in with an Xbox profile for local play. Horizon displays your gamertag and keeps your skin and cape choices with the account. Import PNGs, use public skin services, or exchange a `.horizonlook` file.
 - Open **Settings → Accounts → Appearance** to upload and reset your Minecraft skin and to browse, equip or hide capes from your Minecraft.net collection. **Change name · Experimental** supports local player names and Minecraft profile renames.
-- **Host nickname · Experimental** changes the display name on Horizon hosts that allow guests. Verified players keep their Minecraft profile, skin, cape and saved progress. **Allow guests alongside verified accounts** is available in the desktop server settings.
+- **Host nickname · Experimental** changes the display name on Horizon hosts that allow guests. Open **Servers → Host → Horizon → Settings → Player access** to select **Verified + guests**.
 - **Join** on the official Horizon server's launcher entry installs and prepares the current signed Horizon build in a separate instance. The official Nightly targets Minecraft 26.4.1.
 - Desktop packages now include the game built with the launcher. Select the newest compatible standard installation in **Versions** to use it. Older pins, imports and native mod builds keep their own programs.
 - The game refreshes equipped local cosmetics while you play. Single-player cosmetics are on by default for new settings. The game respects an existing choice to hide them.
@@ -47,4 +46,4 @@ Extract the entire desktop archive so the launcher can find its game and server 
 
 The release includes `SHA256SUMS` and a build information archive for each mobile app. See [Mobile installation and sources](https://github.com/mxsynry/cracked-horizon/blob/main/docs/mobile-builds.md).
 
-Run **launcher compile** to build desktop and mobile packages. A push to `main` or a matching version tag such as `launcher-v0.7.7` publishes a new version after every required package passes and the workflow verifies its checksums. Use **Run workflow** on `main` to prepare a draft.
+Run **launcher compile** to build desktop and mobile packages. A push to `main` or a matching version tag such as `launcher-v0.7.8` publishes a new version after every required package passes and the workflow verifies its checksums. Use **Run workflow** on `main` to prepare a draft.

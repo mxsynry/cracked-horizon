@@ -74,7 +74,6 @@
     "launcher/src/github_mods.rs www.github.com",
     "launcher/src/github_mods_page.rs github.com",
     "launcher/src/internet.rs login.tailscale.com",
-    "launcher/src/loaders.rs meta.fabricmc.net",
     "launcher/src/loaders.rs meta.quiltmc.org",
     "launcher/src/loaders.rs repo1.maven.org",
     "launcher/src/loaders/forge.rs files.minecraftforge.net",

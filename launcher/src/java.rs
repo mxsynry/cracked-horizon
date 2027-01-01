@@ -178,6 +178,21 @@ pub fn installed() -> Vec<Runtime> {
     found
 }
 
+/// A folder picked by hand may be a JDK bundle, its home, or its bin folder.
+pub fn inspect_folder(folder: &Path) -> Result<Runtime, String> {
+    let home = if folder.join("Contents/Home").is_dir() {
+        folder.join("Contents/Home")
+    } else if folder.file_name().is_some_and(|name| name == "bin") {
+        folder.parent().unwrap_or(folder).to_owned()
+    } else {
+        folder.to_owned()
+    };
+    let home = fs::canonicalize(home).map_err(|e| e.to_string())?;
+    runtime(home, Source::Installed).ok_or_else(|| {
+        crate::i18n::tr("Choose the home folder of an installed Java runtime.").to_string()
+    })
+}
+
 /// The Java homes a `PATH` names: each entry that is a `bin` folder holding the `java` program,
 /// taken as the home above it. Windows spells that program `java.exe`, so a plain `java` finds
 /// nothing there and the runtime would be missed.
@@ -257,6 +272,14 @@ pub fn pick(
 /// Downloads Mojang's runtime for `need` into [`runtimes_dir`] (what is already there and whole
 /// is kept).
 pub fn install(need: &Need, log: &dyn Fn(String)) -> Result<Runtime, String> {
+    install_with_cancel(need, &mojang::CANCEL, log)
+}
+
+pub(crate) fn install_with_cancel(
+    need: &Need,
+    cancel: &std::sync::atomic::AtomicBool,
+    log: &dyn Fn(String),
+) -> Result<Runtime, String> {
     // Mojang builds its Linux Java for glibc: it cannot start without glibc's loader.
     if cfg!(all(target_os = "linux", target_arch = "x86_64"))
         && !Path::new(backend::GLIBC_LOADER).exists()
@@ -273,7 +296,7 @@ pub fn install(need: &Need, log: &dyn Fn(String)) -> Result<Runtime, String> {
         &runtimes_dir(),
         mojang::JOBS,
         &fetch,
-        &mojang::CANCEL,
+        cancel,
         log,
     )?;
     let home = ["jre.bundle/Contents/Home", ""]

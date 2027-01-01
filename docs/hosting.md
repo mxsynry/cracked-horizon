@@ -5,6 +5,29 @@ program, no Java, one settings file, a command line, and a web panel. Vanilla 26
 can join it. This page covers what works on `main` today and says plainly what doesn't yet. The design and the
 plan are in [server.md](server.md).
 
+## Java Edition hosting in the launcher
+
+On desktop, open **Servers → Host → Java Edition**. Choose **Vanilla**, **Fabric**, **Paper** or a
+**Local JAR** you trust. Name the server, enter `latest` or a Minecraft version, choose a port and
+memory limit, and read and accept the Minecraft EULA. The launcher pins the version when it creates
+the folder. For Paper, `latest` picks the newest Minecraft release with a stable Paper build. On first
+Start the launcher finds or installs the Java version the game requires and prepares the
+selected server software. Local JARs must be runnable with `java -jar`.
+
+- The **Server console** shows output and sends commands to the running server. Use **Stop server**
+  to finish saving the world before moving its folder. Closing the launcher also sends `stop`.
+- **Verified** uses Java Edition's normal account verification. **Offline** accepts player names
+  without account verification. Use **Settings** when the server is stopped to change access,
+  port, or memory. Use **Copy local address** to join on the host computer and **Copy LAN address**
+  for players on the same network.
+- **Choose storage folder** can create the server on a USB drive or in a shared location. Use
+  **Add existing server** to register that portable folder on another desktop. **Back up** makes a
+  private ZIP of a stopped server. **Restore backup** opens it as a separate server folder.
+- Select **Horizon** in Host for the native HorizonX engine and Horizon's mixed guest mode.
+
+The portable server folders and Java software picker draw on HostStick, an MIT-licensed project by Daniel Draper.
+[HostStick](https://github.com/dancrafthero/HostStick)
+
 ## Before you start
 
 - **Online mode checks accounts** (release v2026.10.17.07 and newer). With `online_mode = true`, the

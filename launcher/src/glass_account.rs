@@ -42,18 +42,26 @@ impl Launcher {
         let (name, status) = match &now {
             Player::Microsoft(uuid) => {
                 let account = self.accounts.accounts.iter().find(|a| &a.uuid == uuid);
-                let online = account
-                    .filter(|account| !account.is_local_microsoft())
-                    .and_then(|account| self.auth_status.get(&account.uuid))
-                    .is_some_and(|status| status.state == account::session::State::Ready);
+                use account::session::State;
+                let state = self.auth_status.get(uuid).map(|state| state.state);
                 (
                     account
                         .map(|a| a.display_name().to_owned())
                         .unwrap_or_default(),
-                    if online {
-                        (Tone::Live, tr("Microsoft account · online servers too"))
-                    } else {
-                        (Tone::Off, tr("Microsoft account · offline play"))
+                    match state {
+                        Some(State::SignInRequired) => {
+                            (Tone::Off, tr("Microsoft account offline · sign in again"))
+                        }
+                        Some(State::NeedsRefresh | State::Retry) => {
+                            (Tone::Off, tr("Microsoft account · check sign-in"))
+                        }
+                        Some(State::Ready) if account.is_some_and(|a| !a.is_local_microsoft()) => {
+                            (Tone::Live, tr("Microsoft account · online servers too"))
+                        }
+                        _ if account.is_some_and(|a| a.is_local_microsoft()) => {
+                            (Tone::Off, tr("Xbox profile · offline play"))
+                        }
+                        _ => (Tone::Off, tr("Microsoft account · offline play")),
                     },
                 )
             }
@@ -238,8 +246,7 @@ impl Launcher {
                     .mt(px(10.))
                     .line_height(px(19.5))
                     .child(tr(
-                        "3 to 16 letters, numbers or underscores. Switch names from the top bar \
-                         too. Online servers don't take offline names.",
+                        "Use 3 to 16 letters, numbers or underscores. Offline names work in single-player and on servers that allow them.",
                     )),
             )
     }

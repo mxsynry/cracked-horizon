@@ -254,6 +254,14 @@ impl Launcher {
         .detach();
     }
 
+    pub(super) fn retry_minecraft_catalog(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.instances.versions, VersionList::Failed(_)) {
+            self.instances.versions = VersionList::NotAsked;
+            self.load_versions(cx);
+            cx.notify();
+        }
+    }
+
     /// Asks the chosen loader's service for its versions for `minecraft`, unless the dialog has
     /// them or is asking already.
     pub(super) fn ask_loader_versions(&mut self, minecraft: &str, cx: &mut Context<Self>) {
@@ -347,8 +355,16 @@ impl Launcher {
             VersionList::NotAsked | VersionList::Loading => shell::text(night::UI, c(n.muted))
                 .child(tr("Asking Mojang for its versions…").to_string())
                 .into_any_element(),
-            VersionList::Failed(e) => shell::text(night::UI, c(n.danger))
-                .child(e.clone())
+            VersionList::Failed(e) => div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .child(shell::text(night::UI, c(n.danger)).child(e.clone()))
+                .child(
+                    button("mc-catalog-retry", "Retry", Kind::Secondary, &t)
+                        .on_click(cx.listener(|this, _, _, cx| this.retry_minecraft_catalog(cx))),
+                )
                 .into_any_element(),
             VersionList::Ready(versions) => {
                 let mut eligible = choice.visible_versions(versions, &search);

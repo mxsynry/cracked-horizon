@@ -91,8 +91,19 @@ impl Launcher {
             VersionList::NotAsked | VersionList::Loading => list_box("mc-versions", 208.).child(
                 line(tr("Asking Mojang for its versions…").into(), ink::QUIET),
             ),
-            VersionList::Failed(e) => list_box("mc-versions", 208.)
-                .child(line(e.clone(), ink::FULL).text_color(ui::danger())),
+            VersionList::Failed(e) => list_box("mc-versions", 208.).child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(line(e.clone(), ink::FULL).text_color(ui::danger()))
+                    .child(
+                        button("mc-catalog-retry", "Retry", Kind::Secondary, &t).on_click(
+                            cx.listener(|this, _, _, cx| this.retry_minecraft_catalog(cx)),
+                        ),
+                    ),
+            ),
             VersionList::Ready(versions) => {
                 let mut eligible = choice.visible_versions(versions, &search);
                 let rows: Vec<_> = eligible

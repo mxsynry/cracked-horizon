@@ -37,6 +37,7 @@ pub const MINECRAFT_ISSUES: &str = "https://bugs.mojang.com";
 
 /// CurseForge's authenticated mod catalog.
 pub const CURSEFORGE_API: &str = "https://api.curseforge.com/v1";
+pub const CURSEFORGE_WEB_HOSTS: &[&str] = &["curseforge.com", "www.curseforge.com"];
 
 /// The GitHub repository whose main branch is trusted for prebuilt native-mod base commits.
 pub const HORIZON_GITHUB_REPO: &str = "horizon-rust/horizon";
@@ -63,6 +64,14 @@ pub const XYRIOS_TEXTURES: &str = "https://cdn.xyrios.com";
 pub const XYRIOS_SKINS: &str = "https://xyrios.com/minecraft/skins";
 pub const XYRIOS_CAPES: &str = "https://xyrios.com/minecraft/capes";
 pub const HORIZONX_RELEASES: &str = "https://github.com/SaphirePay/HorizonX/releases";
+pub const PAPER_DOWNLOAD_API: &str = "https://fill.papermc.io/v3/projects/paper";
+pub const PAPER_DOWNLOADS: &str = "https://fill-data.papermc.io/";
+pub const FABRIC_META: &str = "https://meta.fabricmc.net/v2";
+pub const MOJANG_SERVER_DOWNLOADS: &[&str] = &[
+    "https://piston-data.mojang.com/",
+    "https://launcher.mojang.com/",
+    "https://s3.amazonaws.com/Minecraft.Download/",
+];
 pub const TLAUNCHER_TEXTURES: &str = "https://auth.tlauncher.org/skin/profile/texture/login/";
 
 /// Horizon's license and issue tracker, offered by the official build's Mods screen.
